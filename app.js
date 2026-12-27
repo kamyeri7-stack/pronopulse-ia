@@ -315,15 +315,8 @@ function renderAll() {
       <div class="teams">${r.match}</div>
       <div class="pick-row"><span>${r.option}</span><strong>${r.odd}</strong></div>
     </div>`).join('') + `</div>`;
-
-    // Tab VIP Subscription (Chariow uniquement)
-  const CHARIOW_URLS = {
-    JOUR: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-JOUR',
-    SEMAINE: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-SEMAINE',
-    MOIS: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-MOIS',
-    ANNEE: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-ANNEE'
-  };
-
+  // Tab VIP Subscription (Code d'activation + Console Admin)
+  const userSession = getSession();
   const vipEl = document.getElementById('tab-vip');
   vipEl.innerHTML = `
     <div class="card orange-top">
@@ -333,85 +326,130 @@ function renderAll() {
           <div class="plan-card ${selectedPlan === p.id ? 'selected' : ''}" onclick="selectPlan('${p.id}')">
             <div style="font-weight:800; color:var(--orange-dark);">${p.label}</div>
             <div class="plan-price">${p.price}</div>
-            <div style="font-size:0.86rem; color:var(--muted);">(${p.days} j)</div>
+            <div style="font-size:0.86rem; color:var(--muted);">soit ${p.usdt} (${p.days} j)</div>
           </div>`).join('')}
       </div>
 
-      <h4 style="color:var(--blue-dark); margin-bottom:8px;">Paiement sécurisé via Chariow</h4>
-      <div class="pay-box">
-        <span>Formule sélectionnée : <strong>${selectedPlan}</strong></span>
-        <button class="btn btn-orange" onclick="openChariowCheckout()">Payer sur Chariow</button>
-      </div>
+      <h4 style="color:var(--blue-dark); margin-bottom:8px;">1. Effectuer le règlement (transmission de référence à l'admin)</h4>
+      <div class="pay-box"><span>Orange Money / Wave : <code>+2250708542826</code></span><button class="btn btn-blue" onclick="navigator.clipboard.writeText('+2250708542826')">Copier</button></div>
+      <div class="pay-box"><span>USDT BEP20 : <code>0x11512E2Dc30F420fEe55B5BCbBe0687673c61B54</code></span><button class="btn btn-blue" onclick="navigator.clipboard.writeText('0x11512E2Dc30F420fEe55B5BCbBe0687673c61B54')">Copier</button></div>
 
       <hr style="margin:16px 0; border:none; border-top:1px solid #E2E8F0;" />
-      <h4 style="color:var(--blue-dark); margin-bottom:10px;">Validation de commande Chariow</h4>
+      <h4 style="color:var(--blue-dark); margin-bottom:10px;">2. Activer mon VIP avec un code</h4>
       <div id="pay-msg"></div>
       <div class="field">
-        <label>ID de commande / transaction Chariow (unique)</label>
-        <input type="text" id="pay-txid" placeholder="Collez la référence de votre commande Chariow" />
+        <label>Code d'activation fourni par l'administrateur</label>
+        <input type="text" id="vip-code-input" placeholder="Ex. PP-SEMAINE-8K4M2P-3F9A1" />
       </div>
-      <button class="btn btn-orange" onclick="verifyChariowOrder()">Activer mon VIP</button>
-    </div>`;
+      <button class="btn btn-orange" onclick="activateVipWithCode()">Activer mon VIP</button>
+    </div>
+
+    ${userSession && userSession.isAdmin ? `
+      <div class="card">
+        <h3 style="color:var(--blue-dark); margin-bottom:10px;">Console Administrateur — Générateur de codes VIP</h3>
+        <div id="admin-code-msg"></div>
+        <div class="field">
+          <label>Formule à générer</label>
+          <select id="admin-code-plan">
+            <option value="JOUR">JOUR (1 j)</option>
+            <option value="SEMAINE">SEMAINE (7 j)</option>
+            <option value="MOIS">MOIS (30 j)</option>
+            <option value="ANNEE">ANNEE (365 j)</option>
+          </select>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+          <button class="btn btn-blue" onclick="adminGenerateCode()">Générer un code</button>
+          <button class="btn btn-orange" onclick="copyActivationCode()">Copier le code</button>
+        </div>
+        <input type="text" id="admin-generated-code" readonly placeholder="Le code généré apparaîtra ici" style="width:100%; padding:10px 12px; border:1.5px solid #CBD5E1; border-radius:8px; font-weight:700;" />
+      </div>
+    ` : ''}`;
+
+const ACTIVATION_SECRET = 'PP-PULSE-2026-ADMIN'; // Changez cette chaîne secrète si besoin
+const STORAGE_USED_CODES = 'pp_used_codes_v1';
+
+// Calcul de somme de contrôle simple (anti-saisie aléatoire / anti-falsification légère)
+function computeCodeChecksum(plan, nonce) {
+  const raw = `${plan}|${nonce}|${ACTIVATION_SECRET}`;
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(-5);
 }
 
-function selectPlan(id) {
-  selectedPlan = id;
-  renderAll();
+// Format : PP-<PLAN>-<NONCE6>-<CHECKSUM5> (ex. PP-SEMAINE-8K4M2P-3F9A1)
+function generateActivationCode(plan) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let nonce = '';
+  for (let i = 0; i < 6; i++) {
+    nonce += chars[Math.floor(Math.random() * chars.length)];
+  }
+  const sum = computeCodeChecksum(plan, nonce);
+  return `PP-${plan}-${nonce}-${sum}`;
 }
 
-async function startCinetPay() {
+function adminGenerateCode() {
+  const user = getSession();
+  if (!user || !user.isAdmin) return;
+
+  const plan = document.getElementById('admin-code-plan').value;
+  const code = generateActivationCode(plan);
+  const out = document.getElementById('admin-generated-code');
+  out.value = code;
+  document.getElementById('admin-code-msg').innerHTML =
+    `<div class="alert alert-ok">Code à usage unique généré pour <strong>${plan}</strong>. Envoyez-le au client après confirmation du paiement.</div>`;
+}
+
+function copyActivationCode() {
+  const val = document.getElementById('admin-generated-code')?.value;
+  if (!val) return;
+  navigator.clipboard.writeText(val).then(() => {
+    document.getElementById('admin-code-msg').innerHTML =
+      `<div class="alert alert-ok">Code copié : <strong>${val}</strong></div>`;
+  });
+}
+
+function activateVipWithCode() {
   const user = getSession();
   const msgEl = document.getElementById('pay-msg');
-function openChariowCheckout() {
-  const user = getSession();
   if (!user) { openAuthModal('login'); return; }
 
-  const urls = {
-    JOUR: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-JOUR',
-    SEMAINE: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-SEMAINE',
-    MOIS: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-MOIS',
-    ANNEE: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-ANNEE'
-  };
-
-  const url = urls[selectedPlan];
-  if (!url || url.includes('REMPLACEZ-PAR-VOTRE-LIEN')) {
-    document.getElementById('pay-msg').innerHTML =
-      `<div class="alert alert-err">Ajoutez d'abord vos liens produits Chariow dans openChariowCheckout().</div>`;
-    return;
-  }
-  window.open(url, '_blank', 'noopener,noreferrer');
-}
-
-function verifyChariowOrder() {
-  const user = getSession();
-  const msgEl = document.getElementById('pay-msg');
-  if (!user) { openAuthModal('login'); return; }
-
-  const txId = document.getElementById('pay-txid').value.trim();
-  const used = JSON.parse(localStorage.getItem(STORAGE_TX) || '[]');
-
-  if (!/^[A-Za-z0-9._-]{6,50}$/.test(txId)) {
-    msgEl.innerHTML = `<div class="alert alert-err">Référence de commande Chariow invalide.</div>`;
-    return;
-  }
-  if (used.includes(txId.toUpperCase())) {
-    msgEl.innerHTML = `<div class="alert alert-err">Cette référence a déjà été utilisée (doublon refusé).</div>`;
+  const rawCode = (document.getElementById('vip-code-input')?.value || '').trim().toUpperCase();
+  const match = /^PP-(JOUR|SEMAINE|MOIS|ANNEE)-([A-Z0-9]{6})-([A-Z0-9]{5})$/.exec(rawCode);
+  if (!match) {
+    msgEl.innerHTML = `<div class="alert alert-err">Format de code d'activation invalide.</div>`;
     return;
   }
 
-  used.push(txId.toUpperCase());
-  localStorage.setItem(STORAGE_TX, JSON.stringify(used));
+  const [, plan, nonce, sum] = match;
+  if (computeCodeChecksum(plan, nonce) !== sum) {
+    msgEl.innerHTML = `<div class="alert alert-err">Code d'activation non authentique.</div>`;
+    return;
+  }
 
-  const plan = PLANS.find(p => p.id === selectedPlan) || PLANS[0];
-  user.vipUntil = Date.now() + plan.days * 24 * 60 * 60 * 1000;
+  const usedCodes = JSON.parse(localStorage.getItem(STORAGE_USED_CODES) || '[]');
+  if (usedCodes.includes(rawCode)) {
+    msgEl.innerHTML = `<div class="alert alert-err">Ce code d'activation a déjà été utilisé (doublon refusé).</div>`;
+    return;
+  }
+
+  usedCodes.push(rawCode);
+  localStorage.setItem(STORAGE_USED_CODES, JSON.stringify(usedCodes));
+
+  const planObj = PLANS.find(p => p.id === plan) || PLANS[0];
+  user.vipUntil = Date.now() + planObj.days * 24 * 60 * 60 * 1000;
   setSession(user, true);
 
   const users = getUsers();
   const idx = users.findIndex(u => u.email === user.email);
   if (idx >= 0) { users[idx].vipUntil = user.vipUntil; saveUsers(users); }
 
-  msgEl.innerHTML = `<div class="alert alert-ok">Référence enregistrée. Accès VIP activé pour la formule ${plan.label}.</div>`;
+  msgEl.innerHTML = `<div class="alert alert-ok">Accès VIP activé pour la formule <strong>${planObj.label}</strong> (${planObj.days} j).</div>`;
   renderAll();
+}
+
 }
 
 function switchTab(name) {
