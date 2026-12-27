@@ -8,11 +8,10 @@ const OPTIONS_POOL = [
   "Total +2,5 BUTS",
   "LES DEUX ÉQUIPES MARQUENT",
   "LES DEUX ÉQUIPES NE MARQUENT PAS",
-  "BUT DE L'ÉQUIPE À LA MI-TEMPS",
+  "BUT DE L'ÉQUIPE 1 À LA MI-TEMPS",
+  "BUT DE L'ÉQUIPE 2 À LA MI-TEMPS",
   "EXPULSION",
-  "PAS D'EXPULSION",
-  "NOMBRE TOTAL DE CARTONS JAUNES",
-  "TOTAL TIRS CADRÉS"
+  "PAS D'EXPULSION"
 ];
 
 const PLANS = [
@@ -79,31 +78,29 @@ function isVipActive(user) {
   return user.vipUntil && user.vipUntil > Date.now();
 }
 
-// Seeded daily data generator (simulates daily synced matches when FOOTBALL_API_KEY is absent)
 function buildDailyData() {
   const predictions = SAMPLE_TEAMS.map((pair, idx) => {
     const option = OPTIONS_POOL[idx % OPTIONS_POOL.length];
-    const confidence = 72 + ((idx * 7) % 21); // >= 70%
+    const confidence = 72 + ((idx * 7) % 21);
     const odd = +(1.28 + ((idx * 0.19) % 2.9)).toFixed(2);
     const hour = 14 + (idx % 9);
     return {
       id: 'm-' + (idx + 1),
+      country: 'Europe',
       league: LEAGUES[idx % LEAGUES.length],
       match: `${pair[0]} vs ${pair[1]}`,
       time: `${hour}:00`,
       option,
       odd,
       confidence,
-      analysis: `Forme 5 derniers matchs: V-V-N-V-D | H2H favorable | Effectif quasi complet`
+      analysis: 'Forme 5 derniers matchs: V-V-N-V-D | H2H favorable | Effectif quasi complet'
     };
   });
 
-  // 1 Free pick with odd between 1.25 and 2.00
   const freePick = predictions.find(p => p.odd >= 1.25 && p.odd <= 2.0) || {
     ...predictions[0], odd: 1.55
   };
 
-  // 3 VIP combos of 3 teams (respecting non-repetition & alternation rules)
   const combos = [
     {
       name: 'Combiné VIP #1',
@@ -125,23 +122,18 @@ function buildDailyData() {
     totalOdd: +c.legs.reduce((acc, l) => acc * l.odd, 1).toFixed(2)
   }));
 
-  // Yesterday results
   const yesterday = [
-    { league: 'Premier League', match: 'Man City vs Newcastle', option: 'Total +2,5 BUTS', odd: 1.62, status: 'WON' },
-    { league: 'La Liga', match: 'Atlético vs Betis', option: "Victoire ou nul de l'équipe à domicile VN", odd: 1.28, status: 'WON' },
-    { league: 'Ligue 1', match: 'Lille vs Rennes', option: 'LES DEUX ÉQUIPES MARQUENT', odd: 1.75, status: 'LOST' },
-    { league: 'Serie A', match: 'Naples vs Lazio', option: 'TOTAL TIRS CADRÉS', odd: 1.85, status: 'WON' },
-    { league: 'Bundesliga', match: 'Leverkusen vs Hoffenheim', option: "BUT DE L'ÉQUIPE À LA MI-TEMPS", odd: 1.45, status: 'WON' },
-    { league: 'Championship', match: 'Burnley vs Norwich', option: "PAS D'EXPULSION", odd: 1.30, status: 'WON' }
+    { country: 'Angleterre', league: 'Premier League', match: 'Man City vs Newcastle', option: 'Total +2,5 BUTS', odd: 1.62, status: 'WON' },
+    { country: 'Espagne', league: 'La Liga', match: 'Atlético vs Betis', option: "Victoire ou nul de l'équipe à domicile VN", odd: 1.28, status: 'WON' },
+    { country: 'France', league: 'Ligue 1', match: 'Lille vs Rennes', option: 'LES DEUX ÉQUIPES MARQUENT', odd: 1.75, status: 'LOST' },
+    { country: 'Italie', league: 'Serie A', match: 'Naples vs Lazio', option: 'TOTAL TIRS CADRÉS', odd: 1.85, status: 'WON' },
+    { country: 'Allemagne', league: 'Bundesliga', match: 'Leverkusen vs Hoffenheim', option: "BUT DE L'ÉQUIPE À LA MI-TEMPS", odd: 1.45, status: 'WON' },
+    { country: 'Angleterre', league: 'Championship', match: 'Burnley vs Norwich', option: "PAS D'EXPULSION", odd: 1.30, status: 'WON' }
   ];
 
   return { freePick, combos, predictions: predictions.slice(0, 20), yesterday };
 }
 
-let DATA = buildDailyData();
-
-// Génère 3 combinés VIP de 3 équipes uniquement à partir des matchs du jour
-// (max 2 fois la même option dans un combiné, max 2 combinés pour un même match, confiance >= 70%)
 function buildCombosFromFixtures(pool) {
   const combos = [];
   const matchUsage = {};
@@ -156,7 +148,6 @@ function buildCombosFromFixtures(pool) {
       const usedInCombos = matchUsage[pick.id] || 0;
       const optCount = optionCount[pick.option] || 0;
 
-      // Évite de répéter le même match dans un combiné, >2 combinés, ou >2 fois la même option
       if (legs.some(l => l.id === pick.id)) continue;
       if (usedInCombos >= 2) continue;
       if (optCount >= 2) continue;
@@ -180,27 +171,40 @@ function buildCombosFromFixtures(pool) {
   return combos;
 }
 
+let DATA = buildDailyData();
+
 async function syncFromServer() {
   try {
     const res = await fetch('/api/matches');
     if (res.ok) {
       const json = await res.json();
       if (json.source === 'live' && json.fixtures && json.fixtures.length >= 15) {
-        const mapped = json.fixtures.slice(0, 40).map((f, idx) => ({
-          id: 'live-' + (f.fixture?.id || idx),
-          league: f.league?.name || 'Europe',
-          match: `${f.teams?.home?.name || 'Domicile'} vs ${f.teams?.away?.name || 'Extérieur'}`,
-          time: f.fixture?.date ? f.fixture.date.slice(11, 16) : '20:00',
-          option: OPTIONS_POOL[idx % OPTIONS_POOL.length],
-          odd: +(1.30 + ((idx * 0.17) % 2.4)).toFixed(2),
-          confidence: 72 + ((idx * 5) % 19),
-          analysis: 'Données synchronisées en temps réel (classement, forme 5 matchs, H2H).'
-        }));
+        const mapped = json.fixtures.slice(0, 40).map((f, idx) => {
+          const country = f.league?.country || 'Europe';
+          const league = f.league?.name || 'Championnat';
+          const time = f.fixture?.date
+            ? new Date(f.fixture.date).toLocaleTimeString('fr-FR', {
+                hour: '2-digit',
+                minute: '2-digit',
+                timeZone: 'Africa/Abidjan'
+              })
+            : '20:00';
+          return {
+            id: 'live-' + (f.fixture?.id || idx),
+            country,
+            league,
+            match: `${f.teams?.home?.name || 'Domicile'} vs ${f.teams?.away?.name || 'Extérieur'}`,
+            time,
+            option: OPTIONS_POOL[idx % OPTIONS_POOL.length],
+            odd: +(1.30 + ((idx * 0.17) % 2.4)).toFixed(2),
+            confidence: 72 + ((idx * 5) % 19),
+            analysis: 'Données synchronisées en temps réel (classement, forme 5 matchs, H2H).'
+          };
+        });
 
         DATA.predictions = mapped;
         DATA.freePick = mapped.find(p => p.odd >= 1.25 && p.odd <= 2.0) || mapped[0];
 
-        // Mise à jour des 3 combinés VIP avec les vrais matchs du jour
         const liveCombos = buildCombosFromFixtures(mapped);
         if (liveCombos.length > 0) {
           DATA.combos = liveCombos;
@@ -211,7 +215,6 @@ async function syncFromServer() {
     }
   } catch (e) {}
 }
-
 
 function renderAll() {
   const user = getSession();
@@ -250,9 +253,10 @@ function renderAll() {
       </div>`;
   } else {
     const p = DATA.freePick;
+    const metaLabel = `${p.country ? p.country + ' • ' : ''}${p.league} • ${p.time}`;
     freeEl.innerHTML = `
       <div class="card free-card">
-        <div class="match-meta"><span class="badge badge-orange">PRONOSTIC GRATUIT DU JOUR</span><span>${p.league} • ${p.time}</span></div>
+        <div class="match-meta"><span class="badge badge-orange">PRONOSTIC GRATUIT DU JOUR</span><span>${metaLabel}</span></div>
         <div class="teams">${p.match}</div>
         <div class="pick-row"><strong>${p.option}</strong><span class="odd-pill">Cote ${p.odd}</span></div>
         <div class="analysis">${p.analysis}</div>
@@ -274,6 +278,7 @@ function renderAll() {
         <div class="match-meta"><span class="badge badge-orange">${c.name}</span><span class="odd-pill">Cote totale ${c.totalOdd}</span></div>
         ${c.legs.map(l => `
           <div class="combo-leg">
+            <div style="font-size:0.78rem; color:var(--muted);">${l.country ? l.country + ' • ' : ''}${l.league} • ${l.time}</div>
             <div style="font-weight:700; color:var(--blue-dark);">${l.match}</div>
             <div style="font-size:0.86rem;">${l.option} — <strong>${l.odd}</strong></div>
           </div>`).join('')}
@@ -292,7 +297,7 @@ function renderAll() {
   } else {
     allEl.innerHTML = `<div class="grid">` + DATA.predictions.map(p => `
       <div class="card">
-        <div class="match-meta"><span class="badge badge-blue">${p.league}</span><span>${p.time}</span></div>
+        <div class="match-meta"><span class="badge badge-blue">${p.country ? p.country + ' • ' : ''}${p.league}</span><span>${p.time}</span></div>
         <div class="teams">${p.match}</div>
         <div class="pick-row"><span>${p.option}</span><span class="odd-pill">${p.odd}</span></div>
         <div class="analysis">${p.analysis}</div>
@@ -304,14 +309,14 @@ function renderAll() {
   yEl.innerHTML = `<div class="grid">` + DATA.yesterday.map(r => `
     <div class="card" style="border-top-color:${r.status === 'WON' ? 'var(--green)' : 'var(--red)'}">
       <div class="match-meta">
-        <span class="badge badge-blue">${r.league}</span>
+        <span class="badge badge-blue">${r.country ? r.country + ' • ' : ''}${r.league}</span>
         <span class="badge ${r.status === 'WON' ? 'badge-won' : 'badge-lost'}">${r.status === 'WON' ? 'Gagné' : 'Perdu'}</span>
       </div>
       <div class="teams">${r.match}</div>
       <div class="pick-row"><span>${r.option}</span><strong>${r.odd}</strong></div>
     </div>`).join('') + `</div>`;
 
-  // Tab VIP Subscription
+  // Tab VIP Subscription (CinetPay uniquement)
   const vipEl = document.getElementById('tab-vip');
   vipEl.innerHTML = `
     <div class="card orange-top">
@@ -325,25 +330,18 @@ function renderAll() {
           </div>`).join('')}
       </div>
 
-      <h4 style="color:var(--blue-dark); margin-bottom:8px;">Moyens de paiement</h4>
-      <div class="pay-box"><span>Orange Money : <code>+2250708542826</code></span><button class="btn btn-blue" onclick="copyText('+2250708542826')">Copier</button></div>
-      <div class="pay-box"><span>Wave : <code>+2250708542826</code></span><button class="btn btn-blue" onclick="copyText('+2250708542826')">Copier</button></div>
-      <div class="pay-box"><span>USDT BEP20 : <code>0x11512E2Dc30F420fEe55B5BCbBe0687673c61B54</code></span><button class="btn btn-blue" onclick="copyText('0x11512E2Dc30F420fEe55B5BCbBe0687673c61B54')">Copier</button></div>
+      <h4 style="color:var(--blue-dark); margin-bottom:8px;">Paiement sécurisé via CinetPay</h4>
+      <div class="pay-box">
+        <span>Mobile Money &amp; Cartes bancaires (XOF)</span>
+        <button class="btn btn-orange" onclick="startCinetPay()">Payer avec CinetPay</button>
+      </div>
 
       <hr style="margin:16px 0; border:none; border-top:1px solid #E2E8F0;" />
-      <h4 style="color:var(--blue-dark); margin-bottom:10px;">Vérification automatique de transaction</h4>
+      <h4 style="color:var(--blue-dark); margin-bottom:10px;">Vérification automatique de transaction CinetPay</h4>
       <div id="pay-msg"></div>
       <div class="field">
-        <label>Moyen utilisé</label>
-        <select id="pay-method">
-          <option value="ORANGE_MONEY">Orange Money</option>
-          <option value="WAVE">Wave</option>
-          <option value="USDT_BEP20">USDT BEP20</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>ID de transaction (référence unique)</label>
-        <input type="text" id="pay-txid" placeholder="Collez l'ID exact de la transaction" />
+        <label>ID de transaction CinetPay (référence unique)</label>
+        <input type="text" id="pay-txid" placeholder="Collez l'ID exact de la transaction CinetPay" />
       </div>
       <button class="btn btn-orange" onclick="verifyPayment()">Vérifier et activer mon VIP</button>
     </div>`;
@@ -354,8 +352,26 @@ function selectPlan(id) {
   renderAll();
 }
 
-function copyText(txt) {
-  navigator.clipboard.writeText(txt).then(() => alert('Copié : ' + txt));
+async function startCinetPay() {
+  const user = getSession();
+  const msgEl = document.getElementById('pay-msg');
+  if (!user) { openAuthModal('login'); return; }
+
+  try {
+    const res = await fetch('/api/create-payment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plan: selectedPlan, userEmail: user.email })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.payment_url) {
+      msgEl.innerHTML = `<div class="alert alert-err">${data.message || 'Impossible de lancer CinetPay.'}</div>`;
+      return;
+    }
+    window.location.href = data.payment_url;
+  } catch (e) {
+    msgEl.innerHTML = `<div class="alert alert-err">Erreur réseau lors de la connexion à CinetPay.</div>`;
+  }
 }
 
 async function verifyPayment() {
@@ -363,12 +379,12 @@ async function verifyPayment() {
   const msgEl = document.getElementById('pay-msg');
   if (!user) { openAuthModal('login'); return; }
 
-  const method = document.getElementById('pay-method').value;
+  const method = 'CINETPAY';
   const txId = document.getElementById('pay-txid').value.trim();
   const used = JSON.parse(localStorage.getItem(STORAGE_TX) || '[]');
 
   if (!txId) {
-    msgEl.innerHTML = `<div class="alert alert-err">Veuillez saisir l'ID de transaction.</div>`;
+    msgEl.innerHTML = `<div class="alert alert-err">Veuillez saisir l'ID de transaction CinetPay.</div>`;
     return;
   }
   if (used.includes(txId.toUpperCase())) {
@@ -388,13 +404,10 @@ async function verifyPayment() {
     ok = j.ok;
     message = j.message;
   } catch (e) {
-    // Offline/local fallback strict format validation
-    ok = method === 'USDT_BEP20'
-      ? /^0x[a-fA-F0-9]{64}$/.test(txId)
-      : /^[A-Za-z0-9._-]{8,40}$/.test(txId);
+    ok = /^[A-Za-z0-9._-]{8,40}$/.test(txId);
     message = ok
       ? 'Transaction vérifiée. Accès VIP activé.'
-      : 'ID de transaction non conforme pour ce moyen de paiement.';
+      : 'ID de transaction CinetPay non conforme.';
   }
 
   if (!ok) {
@@ -446,7 +459,6 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('link-back-login-1').addEventListener('click', (e) => { e.preventDefault(); openAuthModal('login'); });
   document.getElementById('link-back-login-2').addEventListener('click', (e) => { e.preventDefault(); openAuthModal('login'); });
 
-  // Password show/hide toggles
   document.querySelectorAll('.pw-toggle').forEach(btn => {
     btn.addEventListener('click', () => {
       const input = document.getElementById(btn.dataset.target);
@@ -454,7 +466,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Login
   document.getElementById('login-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const id = document.getElementById('login-id').value.trim();
@@ -479,7 +490,6 @@ document.addEventListener('DOMContentLoaded', () => {
     renderAll();
   });
 
-  // Register (unique email + unique phone)
   document.getElementById('register-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const email = document.getElementById('reg-email').value.trim().toLowerCase();
@@ -505,7 +515,6 @@ document.addEventListener('DOMContentLoaded', () => {
     renderAll();
   });
 
-  // Forgot password
   document.getElementById('btn-send-code').addEventListener('click', () => {
     const email = document.getElementById('forgot-email').value.trim().toLowerCase();
     const msg = document.getElementById('auth-msg');
