@@ -140,13 +140,52 @@ function buildDailyData() {
 
 let DATA = buildDailyData();
 
+// Génère 3 combinés VIP de 3 équipes uniquement à partir des matchs du jour
+// (max 2 fois la même option dans un combiné, max 2 combinés pour un même match, confiance >= 70%)
+function buildCombosFromFixtures(pool) {
+  const combos = [];
+  const matchUsage = {};
+  const validPool = pool.filter(p => p.confidence >= 70);
+
+  for (let c = 0; c < 3; c++) {
+    const legs = [];
+    const optionCount = {};
+
+    for (const pick of validPool) {
+      if (legs.length === 3) break;
+      const usedInCombos = matchUsage[pick.id] || 0;
+      const optCount = optionCount[pick.option] || 0;
+
+      // Évite de répéter le même match dans un combiné, >2 combinés, ou >2 fois la même option
+      if (legs.some(l => l.id === pick.id)) continue;
+      if (usedInCombos >= 2) continue;
+      if (optCount >= 2) continue;
+
+      legs.push(pick);
+      matchUsage[pick.id] = usedInCombos + 1;
+      optionCount[pick.option] = optCount + 1;
+    }
+
+    if (legs.length === 3) {
+      const avgConf = Math.round(legs.reduce((s, l) => s + l.confidence, 0) / 3);
+      const totalOdd = +legs.reduce((acc, l) => acc * l.odd, 1).toFixed(2);
+      combos.push({
+        name: `Combiné VIP #${c + 1}`,
+        legs,
+        confidence: avgConf,
+        totalOdd
+      });
+    }
+  }
+  return combos;
+}
+
 async function syncFromServer() {
   try {
     const res = await fetch('/api/matches');
     if (res.ok) {
       const json = await res.json();
       if (json.source === 'live' && json.fixtures && json.fixtures.length >= 15) {
-        // Real fixtures mapped cleanly when FOOTBALL_API_KEY is configured on Vercel
         const mapped = json.fixtures.slice(0, 40).map((f, idx) => ({
           id: 'live-' + (f.fixture?.id || idx),
           league: f.league?.name || 'Europe',
@@ -157,8 +196,16 @@ async function syncFromServer() {
           confidence: 72 + ((idx * 5) % 19),
           analysis: 'Données synchronisées en temps réel (classement, forme 5 matchs, H2H).'
         }));
+
         DATA.predictions = mapped;
         DATA.freePick = mapped.find(p => p.odd >= 1.25 && p.odd <= 2.0) || mapped[0];
+
+        // Mise à jour des 3 combinés VIP avec les vrais matchs du jour
+        const liveCombos = buildCombosFromFixtures(mapped);
+        if (liveCombos.length > 0) {
+          DATA.combos = liveCombos;
+        }
+
         renderAll();
       }
     }
