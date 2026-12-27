@@ -8,10 +8,11 @@ const OPTIONS_POOL = [
   "Total +2,5 BUTS",
   "LES DEUX ÉQUIPES MARQUENT",
   "LES DEUX ÉQUIPES NE MARQUENT PAS",
-  "BUT DE L'ÉQUIPE 1 À LA MI-TEMPS",
-  "BUT DE L'ÉQUIPE 2 À LA MI-TEMPS",
+  "BUT DE L'ÉQUIPE À LA MI-TEMPS",
   "EXPULSION",
-  "PAS D'EXPULSION"
+  "PAS D'EXPULSION",
+  "NOMBRE TOTAL DE CARTONS JAUNES",
+  "TOTAL TIRS CADRÉS"
 ];
 
 const PLANS = [
@@ -23,6 +24,9 @@ const PLANS = [
 
 const ADMIN_EMAIL = 'olloblaise@gmail.com';
 const ADMIN_PASS = 'Blaise06';
+
+const ACTIVATION_SECRET = 'PP-PULSE-2026-ADMIN';
+const STORAGE_USED_CODES = 'pp_used_codes_v1';
 
 const LEAGUES = [
   'Premier League', 'La Liga', 'Serie A', 'Bundesliga', 'Ligue 1',
@@ -44,7 +48,6 @@ const SAMPLE_TEAMS = [
 
 const STORAGE_USERS = 'pp_users_v1';
 const STORAGE_SESSION = 'pp_session_v1';
-const STORAGE_TX = 'pp_used_tx_v1';
 let pendingReset = null;
 let selectedPlan = 'JOUR';
 
@@ -315,6 +318,7 @@ function renderAll() {
       <div class="teams">${r.match}</div>
       <div class="pick-row"><span>${r.option}</span><strong>${r.odd}</strong></div>
     </div>`).join('') + `</div>`;
+
   // Tab VIP Subscription (Code d'activation + Console Admin)
   const userSession = getSession();
   const vipEl = document.getElementById('tab-vip');
@@ -364,11 +368,13 @@ function renderAll() {
         <input type="text" id="admin-generated-code" readonly placeholder="Le code généré apparaîtra ici" style="width:100%; padding:10px 12px; border:1.5px solid #CBD5E1; border-radius:8px; font-weight:700;" />
       </div>
     ` : ''}`;
+}
 
-const ACTIVATION_SECRET = 'PP-PULSE-2026-ADMIN'; // Changez cette chaîne secrète si besoin
-const STORAGE_USED_CODES = 'pp_used_codes_v1';
+function selectPlan(id) {
+  selectedPlan = id;
+  renderAll();
+}
 
-// Calcul de somme de contrôle simple (anti-saisie aléatoire / anti-falsification légère)
 function computeCodeChecksum(plan, nonce) {
   const raw = `${plan}|${nonce}|${ACTIVATION_SECRET}`;
   let hash = 2166136261;
@@ -379,7 +385,6 @@ function computeCodeChecksum(plan, nonce) {
   return (hash >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(-5);
 }
 
-// Format : PP-<PLAN>-<NONCE6>-<CHECKSUM5> (ex. PP-SEMAINE-8K4M2P-3F9A1)
 function generateActivationCode(plan) {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let nonce = '';
@@ -394,62 +399,68 @@ function adminGenerateCode() {
   const user = getSession();
   if (!user || !user.isAdmin) return;
 
-  const plan = document.getElementById('admin-code-plan').value;
+  const plan = document.getElementById('admin-code-plan')?.value || selectedPlan;
   const code = generateActivationCode(plan);
   const out = document.getElementById('admin-generated-code');
-  out.value = code;
-  document.getElementById('admin-code-msg').innerHTML =
-    `<div class="alert alert-ok">Code à usage unique généré pour <strong>${plan}</strong>. Envoyez-le au client après confirmation du paiement.</div>`;
+  if (out) out.value = code;
+
+  const msg = document.getElementById('admin-code-msg');
+  if (msg) {
+    msg.innerHTML = `<div class="alert alert-ok">Code à usage unique généré pour <strong>${plan}</strong>.</div>`;
+  }
 }
 
 function copyActivationCode() {
   const val = document.getElementById('admin-generated-code')?.value;
   if (!val) return;
-  navigator.clipboard.writeText(val).then(() => {
-    document.getElementById('admin-code-msg').innerHTML =
-      `<div class="alert alert-ok">Code copié : <strong>${val}</strong></div>`;
-  });
+  navigator.clipboard?.writeText(val);
+  const msg = document.getElementById('admin-code-msg');
+  if (msg) {
+    msg.innerHTML = `<div class="alert alert-ok">Code copié : <strong>${val}</strong></div>`;
+  }
 }
 
-function activateVipWithCode() {
+async function activateVipWithCode() {
   const user = getSession();
   const msgEl = document.getElementById('pay-msg');
   if (!user) { openAuthModal('login'); return; }
 
   const rawCode = (document.getElementById('vip-code-input')?.value || '').trim().toUpperCase();
-  const match = /^PP-(JOUR|SEMAINE|MOIS|ANNEE)-([A-Z0-9]{6})-([A-Z0-9]{5})$/.exec(rawCode);
-  if (!match) {
-    msgEl.innerHTML = `<div class="alert alert-err">Format de code d'activation invalide.</div>`;
+  if (!rawCode) {
+    if (msgEl) msgEl.innerHTML = `<div class="alert alert-err">Veuillez saisir un code d'activation.</div>`;
     return;
   }
 
-  const [, plan, nonce, sum] = match;
-  if (computeCodeChecksum(plan, nonce) !== sum) {
-    msgEl.innerHTML = `<div class="alert alert-err">Code d'activation non authentique.</div>`;
-    return;
+  try {
+    const res = await fetch('/api/activate-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: rawCode, userEmail: user.email })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      if (msgEl) msgEl.innerHTML = `<div class="alert alert-err">${data.message || 'Code invalide.'}</div>`;
+      return;
+    }
+
+    const usedCodes = JSON.parse(localStorage.getItem(STORAGE_USED_CODES) || '[]');
+    if (!usedCodes.includes(rawCode)) {
+      usedCodes.push(rawCode);
+      localStorage.setItem(STORAGE_USED_CODES, JSON.stringify(usedCodes));
+    }
+
+    user.vipUntil = data.vipUntil;
+    setSession(user, true);
+
+    const users = getUsers();
+    const idx = users.findIndex(u => u.email === user.email);
+    if (idx >= 0) { users[idx].vipUntil = user.vipUntil; saveUsers(users); }
+
+    if (msgEl) msgEl.innerHTML = `<div class="alert alert-ok">${data.message}</div>`;
+    renderAll();
+  } catch (e) {
+    if (msgEl) msgEl.innerHTML = `<div class="alert alert-err">Erreur réseau lors de l'activation.</div>`;
   }
-
-  const usedCodes = JSON.parse(localStorage.getItem(STORAGE_USED_CODES) || '[]');
-  if (usedCodes.includes(rawCode)) {
-    msgEl.innerHTML = `<div class="alert alert-err">Ce code d'activation a déjà été utilisé (doublon refusé).</div>`;
-    return;
-  }
-
-  usedCodes.push(rawCode);
-  localStorage.setItem(STORAGE_USED_CODES, JSON.stringify(usedCodes));
-
-  const planObj = PLANS.find(p => p.id === plan) || PLANS[0];
-  user.vipUntil = Date.now() + planObj.days * 24 * 60 * 60 * 1000;
-  setSession(user, true);
-
-  const users = getUsers();
-  const idx = users.findIndex(u => u.email === user.email);
-  if (idx >= 0) { users[idx].vipUntil = user.vipUntil; saveUsers(users); }
-
-  msgEl.innerHTML = `<div class="alert alert-ok">Accès VIP activé pour la formule <strong>${planObj.label}</strong> (${planObj.days} j).</div>`;
-  renderAll();
-}
-
 }
 
 function switchTab(name) {
