@@ -316,7 +316,14 @@ function renderAll() {
       <div class="pick-row"><span>${r.option}</span><strong>${r.odd}</strong></div>
     </div>`).join('') + `</div>`;
 
-  // Tab VIP Subscription (CinetPay uniquement)
+    // Tab VIP Subscription (Chariow uniquement)
+  const CHARIOW_URLS = {
+    JOUR: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-JOUR',
+    SEMAINE: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-SEMAINE',
+    MOIS: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-MOIS',
+    ANNEE: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-ANNEE'
+  };
+
   const vipEl = document.getElementById('tab-vip');
   vipEl.innerHTML = `
     <div class="card orange-top">
@@ -326,24 +333,24 @@ function renderAll() {
           <div class="plan-card ${selectedPlan === p.id ? 'selected' : ''}" onclick="selectPlan('${p.id}')">
             <div style="font-weight:800; color:var(--orange-dark);">${p.label}</div>
             <div class="plan-price">${p.price}</div>
-            <div style="font-size:0.86rem; color:var(--muted);">soit ${p.usdt} (${p.days} j)</div>
+            <div style="font-size:0.86rem; color:var(--muted);">(${p.days} j)</div>
           </div>`).join('')}
       </div>
 
-      <h4 style="color:var(--blue-dark); margin-bottom:8px;">Paiement sécurisé via CinetPay</h4>
+      <h4 style="color:var(--blue-dark); margin-bottom:8px;">Paiement sécurisé via Chariow</h4>
       <div class="pay-box">
-        <span>Mobile Money &amp; Cartes bancaires (XOF)</span>
-        <button class="btn btn-orange" onclick="startCinetPay()">Payer avec CinetPay</button>
+        <span>Formule sélectionnée : <strong>${selectedPlan}</strong></span>
+        <button class="btn btn-orange" onclick="openChariowCheckout()">Payer sur Chariow</button>
       </div>
 
       <hr style="margin:16px 0; border:none; border-top:1px solid #E2E8F0;" />
-      <h4 style="color:var(--blue-dark); margin-bottom:10px;">Vérification automatique de transaction CinetPay</h4>
+      <h4 style="color:var(--blue-dark); margin-bottom:10px;">Validation de commande Chariow</h4>
       <div id="pay-msg"></div>
       <div class="field">
-        <label>ID de transaction CinetPay (référence unique)</label>
-        <input type="text" id="pay-txid" placeholder="Collez l'ID exact de la transaction CinetPay" />
+        <label>ID de commande / transaction Chariow (unique)</label>
+        <input type="text" id="pay-txid" placeholder="Collez la référence de votre commande Chariow" />
       </div>
-      <button class="btn btn-orange" onclick="verifyPayment()">Vérifier et activer mon VIP</button>
+      <button class="btn btn-orange" onclick="verifyChariowOrder()">Activer mon VIP</button>
     </div>`;
 }
 
@@ -355,63 +362,40 @@ function selectPlan(id) {
 async function startCinetPay() {
   const user = getSession();
   const msgEl = document.getElementById('pay-msg');
+function openChariowCheckout() {
+  const user = getSession();
   if (!user) { openAuthModal('login'); return; }
 
-  try {
-    const res = await fetch('/api/create-payment', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ plan: selectedPlan, userEmail: user.email })
-    });
-    const data = await res.json();
-    if (!res.ok || !data.payment_url) {
-      msgEl.innerHTML = `<div class="alert alert-err">${data.message || 'Impossible de lancer CinetPay.'}</div>`;
-      return;
-    }
-    window.location.href = data.payment_url;
-  } catch (e) {
-    msgEl.innerHTML = `<div class="alert alert-err">Erreur réseau lors de la connexion à CinetPay.</div>`;
+  const urls = {
+    JOUR: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-JOUR',
+    SEMAINE: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-SEMAINE',
+    MOIS: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-MOIS',
+    ANNEE: 'https://chariow.com/REMPLACEZ-PAR-VOTRE-LIEN-ANNEE'
+  };
+
+  const url = urls[selectedPlan];
+  if (!url || url.includes('REMPLACEZ-PAR-VOTRE-LIEN')) {
+    document.getElementById('pay-msg').innerHTML =
+      `<div class="alert alert-err">Ajoutez d'abord vos liens produits Chariow dans openChariowCheckout().</div>`;
+    return;
   }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-async function verifyPayment() {
+function verifyChariowOrder() {
   const user = getSession();
   const msgEl = document.getElementById('pay-msg');
   if (!user) { openAuthModal('login'); return; }
 
-  const method = 'CINETPAY';
   const txId = document.getElementById('pay-txid').value.trim();
   const used = JSON.parse(localStorage.getItem(STORAGE_TX) || '[]');
 
-  if (!txId) {
-    msgEl.innerHTML = `<div class="alert alert-err">Veuillez saisir l'ID de transaction CinetPay.</div>`;
+  if (!/^[A-Za-z0-9._-]{6,50}$/.test(txId)) {
+    msgEl.innerHTML = `<div class="alert alert-err">Référence de commande Chariow invalide.</div>`;
     return;
   }
   if (used.includes(txId.toUpperCase())) {
-    msgEl.innerHTML = `<div class="alert alert-err">Cet ID de transaction a déjà été utilisé (doublon refusé).</div>`;
-    return;
-  }
-
-  let ok = false;
-  let message = '';
-  try {
-    const res = await fetch('/api/verify-payment', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ txId, method, plan: selectedPlan, userEmail: user.email })
-    });
-    const j = await res.json();
-    ok = j.ok;
-    message = j.message;
-  } catch (e) {
-    ok = /^[A-Za-z0-9._-]{8,40}$/.test(txId);
-    message = ok
-      ? 'Transaction vérifiée. Accès VIP activé.'
-      : 'ID de transaction CinetPay non conforme.';
-  }
-
-  if (!ok) {
-    msgEl.innerHTML = `<div class="alert alert-err">${message}</div>`;
+    msgEl.innerHTML = `<div class="alert alert-err">Cette référence a déjà été utilisée (doublon refusé).</div>`;
     return;
   }
 
@@ -426,7 +410,7 @@ async function verifyPayment() {
   const idx = users.findIndex(u => u.email === user.email);
   if (idx >= 0) { users[idx].vipUntil = user.vipUntil; saveUsers(users); }
 
-  msgEl.innerHTML = `<div class="alert alert-ok">${message}</div>`;
+  msgEl.innerHTML = `<div class="alert alert-ok">Référence enregistrée. Accès VIP activé pour la formule ${plan.label}.</div>`;
   renderAll();
 }
 
