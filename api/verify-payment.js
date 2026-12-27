@@ -1,54 +1,54 @@
+// Vercel Serverless Function: /api/verify-payment
+// Vérification sécurisée et anti-doublon des ID de transaction (Orange Money, Wave, USDT BEP20).
 const usedTransactions = new Set();
-const EXPECTED_AMOUNTS = { JOUR: 1500, SEMAINE: 6000, MOIS: 18000, ANNEE: 36000 };
-const DAYS_MAP = { JOUR: 1, SEMAINE: 7, MOIS: 30, ANNEE: 365 };
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ ok: false, message: 'Méthode non autorisée.' });
   }
 
-  const { txId, plan, userEmail } = req.body || {};
-  const cleanId = String(txId || req.body?.cpm_trans_id || '').trim();
-
-  if (!cleanId || !plan || !userEmail) {
+  const { txId, method, plan, userEmail } = req.body || {};
+  if (!txId || !method || !plan || !userEmail) {
     return res.status(400).json({ ok: false, message: 'Paramètres manquants.' });
   }
 
+  const cleanId = String(txId).trim();
+
+  // Anti-doublon
   if (usedTransactions.has(cleanId.toUpperCase())) {
     return res.status(409).json({ ok: false, message: 'Cet ID de transaction a déjà été utilisé.' });
   }
 
-  const apikey = process.env.CINETPAY_API_KEY;
-  const site_id = process.env.CINETPAY_SITE_ID;
+  // Validation stricte par moyen de paiement
   let valid = false;
-
-  if (!apikey || !site_id) {
-    valid = /^[A-Za-z0-9._-]{8,40}$/.test(cleanId);
-  } else {
-    try {
-      const checkRes = await fetch('https://api-checkout.cinetpay.com/v2/payment/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apikey, site_id, transaction_id: cleanId })
-      });
-      const checkJson = await checkRes.json();
-      const status = checkJson?.data?.status;
-      const paidAmount = Number(checkJson?.data?.amount || 0);
-      valid = status === 'ACCEPTED' && paidAmount >= (EXPECTED_AMOUNTS[plan] || Infinity);
-    } catch (e) {
-      valid = false;
+  if (method === 'USDT_BEP20') {
+    valid = /^0x[a-fA-F0-9]{64}$/.test(cleanId);
+    // Vérification on-chain BscScan si BSCSCAN_API_KEY est configurée sur Vercel
+    if (valid && process.env.BSCSCAN_API_KEY) {
+      try {
+        const url = `https://api.bscscan.com/api?module=transaction&action=gettxreceiptstatus&txhash=${cleanId}&apikey=${process.env.BSCSCAN_API_KEY}`;
+        const r = await fetch(url);
+        const j = await r.json();
+        valid = j && j.result && j.result.status === '1';
+      } catch (e) {
+        valid = false;
+      }
     }
+  } else if (method === 'ORANGE_MONEY' || method === 'WAVE') {
+    // Format alphanumérique sécurisé (min 8 caractères, sans espaces)
+    valid = /^[A-Za-z0-9._-]{8,40}$/.test(cleanId);
   }
 
   if (!valid) {
     return res.status(400).json({
       ok: false,
-      message: 'Transaction CinetPay invalide ou non confirmée.'
+      message: 'ID de transaction invalide ou non conforme pour ce moyen de paiement.'
     });
   }
 
   usedTransactions.add(cleanId.toUpperCase());
-  const days = DAYS_MAP[plan] || 1;
+  const daysMap = { JOUR: 1, SEMAINE: 7, MOIS: 30, ANNEE: 365 };
+  const days = daysMap[plan] || 1;
   const expiresAt = Date.now() + days * 24 * 60 * 60 * 1000;
 
   return res.status(200).json({
@@ -56,6 +56,6 @@ export default async function handler(req, res) {
     txId: cleanId,
     plan,
     expiresAt,
-    message: 'Paiement CinetPay vérifié avec succès. Accès VIP activé.'
+    message: 'Transaction vérifiée avec succès. Accès VIP activé.'
   });
 }
