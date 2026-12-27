@@ -186,16 +186,28 @@ async function syncFromServer() {
     if (res.ok) {
       const json = await res.json();
       if (json.source === 'live' && json.fixtures && json.fixtures.length >= 15) {
-        const mapped = json.fixtures.slice(0, 40).map((f, idx) => ({
-          id: 'live-' + (f.fixture?.id || idx),
-          league: f.league?.name || 'Europe',
-          match: `${f.teams?.home?.name || 'Domicile'} vs ${f.teams?.away?.name || 'Extérieur'}`,
-          time: f.fixture?.date ? f.fixture.date.slice(11, 16) : '20:00',
-          option: OPTIONS_POOL[idx % OPTIONS_POOL.length],
-          odd: +(1.30 + ((idx * 0.17) % 2.4)).toFixed(2),
-          confidence: 72 + ((idx * 5) % 19),
-          analysis: 'Données synchronisées en temps réel (classement, forme 5 matchs, H2H).'
-        }));
+                const mapped = json.fixtures.slice(0, 40).map((f, idx) => {
+          const country = f.league?.country || 'Europe';
+          const league = f.league?.name || 'Championnat';
+          const time = f.fixture?.date
+            ? new Date(f.fixture.date).toLocaleTimeString('fr-FR', {
+                hour: '2-digit',
+                minute: '2-digit',
+                timeZone: 'Africa/Abidjan'
+              })
+            : '20:00';
+          return {
+            id: 'live-' + (f.fixture?.id || idx),
+            country,
+            league,
+            match: `${f.teams?.home?.name || 'Domicile'} vs ${f.teams?.away?.name || 'Extérieur'}`,
+            time,
+            option: OPTIONS_POOL[idx % OPTIONS_POOL.length],
+            odd: +(1.30 + ((idx * 0.17) % 2.4)).toFixed(2),
+            confidence: 72 + ((idx * 5) % 19),
+            analysis: 'Données synchronisées en temps réel (classement, forme 5 matchs, H2H).'
+          };
+        });
 
         DATA.predictions = mapped;
         DATA.freePick = mapped.find(p => p.odd >= 1.25 && p.odd <= 2.0) || mapped[0];
@@ -242,11 +254,7 @@ function renderAll() {
   const freeEl = document.getElementById('tab-free');
   if (!user) {
     freeEl.innerHTML = `
-      <div class="locked-box">
-        <h3>Pronostic gratuit réservé aux membres inscrits</h3>
-        <p style="margin-bottom:14px; color:var(--muted);">Créez un compte gratuitement ou connectez-vous pour accéder au pronostic du jour.</p>
-        <button class="btn btn-orange" onclick="openAuthModal('register')">S'inscrire gratuitement</button>
-      </div>`;
+              <div class="match-meta"><span class="badge badge-orange">PRONOSTIC GRATUIT DU JOUR</span><span>${p.country ? p.country + ' • ' : ''}${p.league} • ${p.time}</span></div>
   } else {
     const p = DATA.freePick;
     freeEl.innerHTML = `
@@ -262,11 +270,12 @@ function renderAll() {
   const combosEl = document.getElementById('tab-combos');
   if (!vip) {
     combosEl.innerHTML = `
-      <div class="locked-box">
-        <h3>3 Combinés VIP réservés aux abonnés</h3>
-        <p style="margin-bottom:14px; color:var(--muted);">Activez un abonnement VIP pour débloquer les 3 combinés du jour.</p>
-        <button class="btn btn-orange" onclick="switchTab('vip')">Voir les formules VIP</button>
-      </div>`;
+                <div class="combo-leg">
+            <div style="font-size:0.78rem; color:var(--muted);">${l.country ? l.country + ' • ' : ''}${l.league} • ${l.time}</div>
+            <div style="font-weight:700; color:var(--blue-dark);">${l.match}</div>
+            <div style="font-size:0.86rem;">${l.option} — <strong>${l.odd}</strong></div>
+          </div>`).join('')}
+
   } else {
     combosEl.innerHTML = `<div class="grid">` + DATA.combos.map(c => `
       <div class="card orange-top">
@@ -283,11 +292,8 @@ function renderAll() {
   const allEl = document.getElementById('tab-all');
   if (!vip) {
     allEl.innerHTML = `
-      <div class="locked-box">
-        <h3>Sélections complètes du jour (${DATA.predictions.length} matchs)</h3>
-        <p style="margin-bottom:14px; color:var(--muted);">Abonnez-vous au VIP pour accéder à toutes les analyses du jour.</p>
-        <button class="btn btn-orange" onclick="switchTab('vip')">Débloquer l'accès VIP</button>
-      </div>`;
+              <div class="match-meta"><span class="badge badge-blue">${p.country ? p.country + ' • ' : ''}${p.league}</span><span>${p.time}</span></div>
+
   } else {
     allEl.innerHTML = `<div class="grid">` + DATA.predictions.map(p => `
       <div class="card">
