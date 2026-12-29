@@ -15,5 +15,5 @@
 1. Remplacez les fichiers de votre dépôt GitHub `kamyeri7-stack/pronopulse-ia` par ceux de cette archive.
 2. Vérifiez vos variables d'environnement sur Vercel :
    - `FOOTBALL_API_KEY` : votre clé API-Sports (API-Football)
-   - `ACTIVATION_SECRET` : votre secret de génération de codes d'activation
+   - `ACTIVATION_SECRET` : votre secret de génération de codes d'activation 
 3. Redéployez le projet sur Vercel.
