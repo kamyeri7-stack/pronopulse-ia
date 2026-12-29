@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pronopulse-ia-v4';
+const CACHE_NAME = 'pronopulse-ia-v5';
 const ASSETS = [
   '/',
   '/index.html',
