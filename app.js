@@ -1,6 +1,6 @@
 // PronoPulse-IA — Application PWA
 // - Aucune limitation du nombre de matchs par jour (tous les matchs autorisés sont affichés)
-// - Analyse réelle basée sur /api/matches (UNIQUEMENT classement, forme 5 derniers matchs, H2H)
+// - Analyse réelle basée sur /api/matches (UNIQUEMENT classement, forme 5 derniers matchs, H2H sur 5 matchs)
 // - Moteur multi-marchés basé sur le score de confiance (V1, V2, VN, NV, MT, +1.5, +2.5, BTTS Oui)
 // - Filtre strict : 10 D1, 5 D2, LDC, Europa, Conférence, Nations, CAN, Mondial, CdM Clubs, Coupes ANG/ITA/FRA/ESP
 // - 3 Combinés VIP sans doublon de match avec alternance des options
@@ -22,32 +22,47 @@ const STORAGE_USERS = 'pp_users_v2';
 const STORAGE_SESSION = 'pp_session_v2';
 const NO_PICKS_MESSAGE = "pas de pronostique disponible aujourd'hui";
 
-// Compétitions autorisées :
-// - 10 championnats D1
-// - 5 championnats D2
-// - LDC, Europa, Conférence, Nations, CAN, Coupe du Monde des pays, Coupe du Monde des clubs champions
-// - Coupes d'Angleterre, d'Italie, de France et d'Espagne
-const ALLOWED_COMPETITIONS = [
+const BLOCKED_KEYWORDS = [
+  'trinidad', 'tobago', 'trinite', 'reserve', 'reserves', 'u23', 'u21', 'u19', 'u18',
+  'women', 'feminin', 'feminine', 'futsal', 'beach', 'amateur', 'friendly', 'amical'
+];
+
+// Liste blanche stricte (pays + nom exact ou mot-clé exact de la ligue).
+// TOUT championnat absent de cette liste est automatiquement éliminé.
+const ALLOWED_COMPETITIONS_STRICT = [
   // 10 meilleures 1res divisions
-  'premier league', 'la liga', 'serie a', 'bundesliga', 'ligue 1',
-  'primeira liga', 'liga portugal', 'eredivisie', 'super lig', 'süper lig',
-  'pro league', 'jupiler pro league', 'premiership', 'scottish premiership',
+  { countries: ['england'], leagues: ['premier league'] },
+  { countries: ['spain'], leagues: ['la liga', 'laliga'] },
+  { countries: ['italy'], leagues: ['serie a'] },
+  { countries: ['germany'], leagues: ['bundesliga'] },
+  { countries: ['france'], leagues: ['ligue 1'] },
+  { countries: ['portugal'], leagues: ['primeira liga', 'liga portugal'] },
+  { countries: ['netherlands'], leagues: ['eredivisie'] },
+  { countries: ['turkey'], leagues: ['super lig', 'süper lig'] },
+  { countries: ['belgium'], leagues: ['jupiler pro league', 'pro league'] },
+  { countries: ['scotland'], leagues: ['premiership', 'scottish premiership'] },
+
   // 5 meilleures 2es divisions
-  'championship', 'efl championship', 'laliga 2', 'segunda division',
-  'serie b', '2. bundesliga', 'bundesliga 2', 'ligue 2',
+  { countries: ['england'], leagues: ['championship', 'efl championship'] },
+  { countries: ['spain'], leagues: ['laliga 2', 'segunda division'] },
+  { countries: ['italy'], leagues: ['serie b'] },
+  { countries: ['germany'], leagues: ['2. bundesliga', 'bundesliga 2'] },
+  { countries: ['france'], leagues: ['ligue 2'] },
+
   // Compétitions continentales & internationales
-  'uefa champions league', 'champions league',
-  'uefa europa league', 'europa league',
-  'uefa europa conference league', 'conference league',
-  'uefa nations league', 'ligue des nations', 'nations league',
-  'africa cup of nations', 'afcon', 'coupe d\'afrique des nations', 'can',
-  'world cup', 'fifa world cup', 'coupe du monde',
-  'club world cup', 'fifa club world cup', 'coupe du monde des clubs',
-  // Coupes nationales (Angleterre, Italie, France, Espagne)
-  'fa cup', 'coupe d\'angleterre',
-  'coppa italia', 'coupe d\'italie',
-  'coupe de france',
-  'copa del rey', 'coupe d\'espagne'
+  { countries: ['world', 'europe', 'international'], leagues: ['uefa champions league', 'champions league'] },
+  { countries: ['world', 'europe', 'international'], leagues: ['uefa europa league', 'europa league'] },
+  { countries: ['world', 'europe', 'international'], leagues: ['uefa europa conference league', 'conference league'] },
+  { countries: ['world', 'europe', 'international'], leagues: ['uefa nations league', 'nations league', 'ligue des nations'] },
+  { countries: ['world', 'africa', 'international'], leagues: ['africa cup of nations', 'afcon', "coupe d'afrique des nations"] },
+  { countries: ['world', 'international'], leagues: ['world cup', 'fifa world cup', 'coupe du monde'] },
+  { countries: ['world', 'international'], leagues: ['club world cup', 'fifa club world cup', 'coupe du monde des clubs'] },
+
+  // Coupes nationales : Angleterre, Italie, France, Espagne
+  { countries: ['england'], leagues: ['fa cup', "coupe d'angleterre"] },
+  { countries: ['italy'], leagues: ['coppa italia', "coupe d'italie"] },
+  { countries: ['france'], leagues: ['coupe de france'] },
+  { countries: ['spain'], leagues: ['copa del rey', "coupe d'espagne"] }
 ];
 
 let state = {
@@ -66,9 +81,25 @@ function normalizeText(str = '') {
 }
 
 function isAllowedCompetition(league = '', country = '') {
-  const hay = `${normalizeText(country)} ${normalizeText(league)}`.trim();
-  if (!hay) return false;
-  return ALLOWED_COMPETITIONS.some((comp) => hay.includes(normalizeText(comp)));
+  const normLeague = normalizeText(league);
+  const normCountry = normalizeText(country);
+  const hay = `${normCountry} ${normLeague}`.trim();
+  if (!normLeague) return false;
+
+  // 1. Rejet immédiat des mots-clés interdits
+  if (BLOCKED_KEYWORDS.some((kw) => hay.includes(normalizeText(kw)))) {
+    return false;
+  }
+
+  // 2. Rejet par défaut de TOUT ce qui n'est pas exactement dans la liste blanche
+  return ALLOWED_COMPETITIONS_STRICT.some((rule) => {
+    const countryMatch = rule.countries.some((c) => normCountry === normalizeText(c));
+    if (!countryMatch) return false;
+    return rule.leagues.some((l) => {
+      const target = normalizeText(l);
+      return normLeague === target || normLeague.startsWith(`${target} `);
+    });
+  });
 }
 
 function todayStr() {
@@ -139,21 +170,24 @@ function estimateOddFromProb(prob, minOdd = 1.25, maxOdd = 3.6) {
   return Number(Math.max(minOdd, Math.min(maxOdd, 1 / (p * 0.93))).toFixed(2));
 }
 
-// Analyse basée UNIQUEMENT sur : classement, forme 5 derniers matchs, H2H
+// Analyse minutieuse basée UNIQUEMENT sur :
+// 1) Classement (hRank, aRank)
+// 2) Forme des 5 derniers matchs (hForm, aForm)
+// 3) H2H sur 5 dernières rencontres (h2hHomeWins, h2hAwayWins, h2hTotal)
 function evaluateBestMarket({
   home,
   away,
-  hRank = 8,
+  hRank = 10,
   aRank = 10,
   hForm = '',
   aForm = '',
-  h2hHomeWins = 2,
-  h2hAwayWins = 1,
-  h2hTotal = 5
+  h2hHomeWins = 0,
+  h2hAwayWins = 0,
+  h2hTotal = 0
 }) {
   const cleanH = normalizeForm(hForm);
   const cleanA = normalizeForm(aForm);
-  const hasRealForm = cleanH.length >= 3 && cleanA.length >= 3;
+  const hasRealForm = cleanH.length === 5 && cleanA.length === 5;
 
   const hPts = cleanH ? formPoints(cleanH) : 7.5;
   const aPts = cleanA ? formPoints(cleanA) : 7.5;
@@ -161,12 +195,18 @@ function evaluateBestMarket({
   const hRate = weightedFormPoints(cleanH);
   const aRate = weightedFormPoints(cleanA);
 
-  const rankDiff = (aRank - hRank) / 8;
-  const powerDiff = hRate - aRate;
-  const h2hRatioHome = h2hTotal > 0 ? h2hHomeWins / h2hTotal : 0.4;
-  const h2hRatioAway = h2hTotal > 0 ? h2hAwayWins / h2hTotal : 0.35;
+  const safeHRank = Math.max(1, Math.min(24, Number(hRank) || 12));
+  const safeARank = Math.max(1, Math.min(24, Number(aRank) || 12));
+  const rankDiff = (safeARank - safeHRank) / 10;
 
-  const edge = powerDiff * 0.58 + rankDiff * 0.38 + (h2hRatioHome - h2hRatioAway) * 0.6;
+  const formDiff = hRate - aRate;
+
+  const h2hSample = Math.max(0, Math.min(5, Number(h2hTotal) || 0));
+  const h2hHomeRate = h2hSample > 0 ? Math.min(h2hSample, Number(h2hHomeWins) || 0) / h2hSample : 0.4;
+  const h2hAwayRate = h2hSample > 0 ? Math.min(h2hSample, Number(h2hAwayWins) || 0) / h2hSample : 0.35;
+  const h2hDiff = h2hHomeRate - h2hAwayRate;
+
+  const edge = rankDiff * 0.4 + formDiff * 0.45 + h2hDiff * 0.35;
 
   const eH = Math.exp(Math.max(-1.6, Math.min(1.6, edge)));
   const eA = Math.exp(Math.max(-1.6, Math.min(1.6, -edge)));
@@ -177,63 +217,63 @@ function evaluateBestMarket({
   const pDraw = eD / eSum;
   const pAway = eA / eSum;
 
-  const homeCanWin = hRate >= aRate - 0.15 && hRate >= 1.05 && (aRate - hRate) < 0.85;
-  const awayCanWin = aRate >= hRate - 0.15 && aRate >= 1.05;
+  const homeCanWin = hRate >= aRate - 0.15 && hRate >= 1.0 && (aRate - hRate) < 0.85;
+  const awayCanWin = aRate >= hRate - 0.15 && aRate >= 1.0;
 
   const candidates = [
     {
       market: `Victoire de l'équipe 1 (V1 — ${home})`,
       family: 'result_1',
       odd: estimateOddFromProb(pHome, 1.35, 3.4),
-      score: homeCanWin ? 60 + rankDiff * 8 + powerDiff * 13 + h2hRatioHome * 9 : 35
+      score: homeCanWin ? 60 + rankDiff * 10 + formDiff * 14 + h2hDiff * 10 : 35
     },
     {
       market: `Victoire de l'équipe 2 (V2 — ${away})`,
       family: 'result_2',
       odd: estimateOddFromProb(pAway, 1.35, 3.4),
-      score: awayCanWin ? 60 - rankDiff * 8 - powerDiff * 13 + h2hRatioAway * 11 : 35
+      score: awayCanWin ? 60 - rankDiff * 10 - formDiff * 14 - h2hDiff * 10 : 35
     },
     {
       market: `Double chance 1X (VN — ${home} ou Nul)`,
       family: 'dc_1x',
       odd: estimateOddFromProb(pHome + pDraw, 1.25, 2.05),
-      score: 67 + rankDiff * 6 + powerDiff * 9 + h2hRatioHome * 7
+      score: 67 + rankDiff * 7 + formDiff * 9 + h2hDiff * 7
     },
     {
       market: `Double chance X2 (NV — Nul ou ${away})`,
       family: 'dc_x2',
       odd: estimateOddFromProb(pAway + pDraw, 1.25, 2.05),
-      score: 67 - rankDiff * 6 - powerDiff * 9 + h2hRatioAway * 8
+      score: 67 - rankDiff * 7 - formDiff * 9 - h2hDiff * 7
     },
     {
       market: `But de l'équipe 1 à la mi-temps (${home} MT)`,
       family: 'ht_1',
-      odd: estimateOddFromProb(0.45 + (hRate / 3) * 0.25, 1.45, 2.6),
-      score: 60 + (hRate / 3) * 14
+      odd: estimateOddFromProb(0.42 + (hRate / 3) * 0.25 + h2hHomeRate * 0.08, 1.45, 2.6),
+      score: 59 + (hRate / 3) * 12 + h2hHomeRate * 6
     },
     {
       market: `But de l'équipe 2 à la mi-temps (${away} MT)`,
       family: 'ht_2',
-      odd: estimateOddFromProb(0.42 + (aRate / 3) * 0.25, 1.45, 2.7),
-      score: 59 + (aRate / 3) * 14
+      odd: estimateOddFromProb(0.4 + (aRate / 3) * 0.25 + h2hAwayRate * 0.08, 1.45, 2.7),
+      score: 58 + (aRate / 3) * 12 + h2hAwayRate * 6
     },
     {
       market: 'Total +1.5 buts dans le match',
       family: 'goals_o15',
       odd: 1.32,
-      score: 71 + ((hPts + aPts) / 30) * 9 + (h2hTotal > 0 ? 2 : 0)
+      score: 70 + ((hPts + aPts) / 30) * 9 + (h2hSample > 0 ? 2 : 0)
     },
     {
       market: 'Total +2.5 buts dans le match',
       family: 'goals_o25',
       odd: 1.78,
-      score: 63 + ((hPts + aPts) / 30) * 12
+      score: 62 + ((hPts + aPts) / 30) * 12 + (h2hSample > 0 ? 2 : 0)
     },
     {
       market: 'Les deux équipes marquent (BTTS Oui)',
       family: 'btts',
       odd: 1.74,
-      score: 64 + Math.min(hPts, aPts) * 0.8
+      score: 64 + Math.min(hPts, aPts) * 0.8 + Math.min(h2hHomeRate, h2hAwayRate) * 6
     }
   ];
 
@@ -274,7 +314,7 @@ function reevaluateLegForCombo(leg, usedFamilies, comboIndex) {
     aForm: fac.form?.away ?? '',
     h2hHomeWins: fac.h2h?.homeWins ?? 2,
     h2hAwayWins: fac.h2h?.awayWins ?? 1,
-    h2hTotal: fac.h2h?.total ?? 0
+    h2hTotal: Math.min(5, Number(fac.h2h?.total ?? 0))
   });
 
   const chosen =
@@ -385,7 +425,7 @@ async function syncFromServer() {
           aForm: fac?.form?.away ?? '',
           h2hHomeWins: fac?.h2h?.homeWins ?? 2,
           h2hAwayWins: fac?.h2h?.awayWins ?? 1,
-          h2hTotal: fac?.h2h?.total ?? 0
+          h2hTotal: Math.min(5, Number(fac?.h2h?.total ?? 0))
         });
 
         const cleanFactors = fac
