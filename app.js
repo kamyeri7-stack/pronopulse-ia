@@ -82,7 +82,6 @@ function formPoints(formStr = '') {
   return [...s].reduce((sum, ch) => sum + (ch === 'W' ? 3 : ch === 'D' ? 1 : 0), 0);
 }
 
-// Forme pondérée par récence et contexte (domicile pour l'hôte, extérieur pour le visiteur)
 function weightedFormPoints(formStr = '', contextMult = 1.0) {
   const s = normalizeForm(formStr);
   if (!s) return 1.5 * contextMult;
@@ -108,8 +107,8 @@ function evaluateBestMarket({
   away,
   hRank = 8,
   aRank = 10,
-  hForm = 'WDWDW',
-  aForm = 'WDLWD',
+  hForm = '',
+  aForm = '',
   hHomeForm = '',
   aAwayForm = '',
   h2hHomeWins = 2,
@@ -120,26 +119,29 @@ function evaluateBestMarket({
   isIntl = false,
   preferAwayContext = false
 }) {
-  const hPts = formPoints(hForm);
-  const aPts = formPoints(aForm);
+  const cleanH = normalizeForm(hForm);
+  const cleanA = normalizeForm(aForm);
+  const hasRealForm = cleanH.length >= 3 && cleanA.length >= 3;
 
-  const hGlobalRate = weightedFormPoints(hForm, 1.0);
-  const aGlobalRate = weightedFormPoints(aForm, 1.0);
-  const hCtxRate = hHomeForm ? weightedFormPoints(hHomeForm, 1.08) : hGlobalRate * 1.04;
-  const aCtxRate = aAwayForm ? weightedFormPoints(aAwayForm, 1.08) : aGlobalRate * 0.98;
+  const hPts = cleanH ? formPoints(cleanH) : 7.5;
+  const aPts = cleanA ? formPoints(cleanA) : 7.5;
+
+  const hGlobalRate = weightedFormPoints(cleanH, 1.0);
+  const aGlobalRate = weightedFormPoints(cleanA, 1.0);
+  const hCtxRate = hHomeForm ? weightedFormPoints(hHomeForm, 1.08) : hGlobalRate * 1.03;
+  const aCtxRate = aAwayForm ? weightedFormPoints(aAwayForm, 1.08) : aGlobalRate * 0.99;
 
   const hPower = hCtxRate * 0.65 + hGlobalRate * 0.35 - Math.min(hInj, 5) * 0.22;
   const aPower = aCtxRate * 0.65 + aGlobalRate * 0.35 - Math.min(aInj, 5) * 0.22;
 
-  const rankDiff = (aRank - hRank) / 8; // > 0 => domicile mieux classé, < 0 => extérieur mieux classé
+  const rankDiff = (aRank - hRank) / 8;
   const powerDiff = hPower - aPower;
   const h2hRatioHome = h2hTotal > 0 ? h2hHomeWins / h2hTotal : 0.4;
   const h2hRatioAway = h2hTotal > 0 ? h2hAwayWins / h2hTotal : 0.35;
-  const injBalance = (aInj - hInj) * 2.8;
+  const injBalance = (aInj - hInj) * 2.5;
 
-  // Probabilités 1X2 équilibrées (avantage domicile borné, jamais automatique)
-  const homeAdvantage = preferAwayContext ? 0.05 : 0.16;
-  const edge = powerDiff * 0.55 + rankDiff * 0.35 + (h2hRatioHome - h2hRatioAway) * 0.6 + homeAdvantage;
+  const homeAdvantage = preferAwayContext ? 0.04 : 0.14;
+  const edge = powerDiff * 0.55 + rankDiff * 0.35 + (h2hRatioHome - h2hRatioAway) * 0.55 + homeAdvantage;
 
   const eH = Math.exp(Math.max(-1.6, Math.min(1.6, edge)));
   const eA = Math.exp(Math.max(-1.6, Math.min(1.6, -edge)));
@@ -158,29 +160,25 @@ function evaluateBestMarket({
       market: `Victoire de l'équipe 1 (V1 — ${home})`,
       family: 'result_1',
       odd: estimateOddFromProb(pHome, 1.35, 3.4),
-      score: homeCanWin
-        ? 58 + rankDiff * 8 + powerDiff * 13 + h2hRatioHome * 9 + injBalance + (preferAwayContext ? -6 : 0)
-        : 35
+      score: homeCanWin ? 60 + rankDiff * 8 + powerDiff * 13 + h2hRatioHome * 8 + injBalance + (preferAwayContext ? -6 : 0) : 35
     },
     {
       market: `Victoire de l'équipe 2 (V2 — ${away})`,
       family: 'result_2',
       odd: estimateOddFromProb(pAway, 1.35, 3.4),
-      score: awayCanWin
-        ? 58 - rankDiff * 8 - powerDiff * 13 + h2hRatioAway * 11 - injBalance + (preferAwayContext ? 5 : 0)
-        : 35
+      score: awayCanWin ? 60 - rankDiff * 8 - powerDiff * 13 + h2hRatioAway * 10 - injBalance + (preferAwayContext ? 5 : 0) : 35
     },
     {
       market: `Double chance 1X (VN — ${home} ou Nul)`,
       family: 'dc_1x',
-      odd: estimateOddFromProb(pHome + pDraw, 1.25, 2.1),
-      score: 65 + rankDiff * 6 + powerDiff * 9 + h2hRatioHome * 7 + injBalance * 0.6
+      odd: estimateOddFromProb(pHome + pDraw, 1.25, 2.05),
+      score: 67 + rankDiff * 6 + powerDiff * 9 + h2hRatioHome * 6
     },
     {
       market: `Double chance X2 (NV — Nul ou ${away})`,
       family: 'dc_x2',
-      odd: estimateOddFromProb(pAway + pDraw, 1.25, 2.1),
-      score: 65 - rankDiff * 6 - powerDiff * 9 + h2hRatioAway * 8 - injBalance * 0.6 + (preferAwayContext ? 4 : 0)
+      odd: estimateOddFromProb(pAway + pDraw, 1.25, 2.05),
+      score: 67 - rankDiff * 6 - powerDiff * 9 + h2hRatioAway * 7 + (preferAwayContext ? 4 : 0)
     },
     {
       market: `But de l'équipe 1 à la mi-temps (${home} MT)`,
@@ -198,51 +196,49 @@ function evaluateBestMarket({
       market: 'Total +1.5 buts dans le match',
       family: 'goals_o15',
       odd: 1.32,
-      score: 70 + ((hPts + aPts) / 30) * 10 + (h2hTotal > 0 ? 3 : 0)
+      score: 71 + ((hPts + aPts) / 30) * 9 + (isIntl ? 2 : 0)
     },
     {
       market: 'Total +2.5 buts dans le match',
       family: 'goals_o25',
       odd: 1.78,
-      score: 62 + ((hPts + aPts) / 30) * 14 + (isIntl ? -2 : 3)
+      score: 63 + ((hPts + aPts) / 30) * 12 + (isIntl ? 2 : 0)
     },
     {
       market: 'Les deux équipes marquent (BTTS Oui)',
       family: 'btts',
       odd: 1.74,
-      score: 64 + Math.min(hPts, aPts) * 0.9
+      score: 64 + Math.min(hPts, aPts) * 0.8
     },
     {
       market: 'Les deux équipes ne marquent pas (BTTS Non)',
       family: 'btts_no',
-      odd: 1.90,
-      score: 62 + (30 - (hPts + aPts)) * 0.65
+      odd: 1.95,
+      score: hasRealForm ? 54 + (24 - Math.min(24, hPts + aPts)) * 0.35 : 44
     },
     {
       market: 'Moins de 3.5 buts dans le match',
       family: 'goals_u35',
       odd: 1.36,
-      score: 68 + (30 - (hPts + aPts)) * 0.35
+      score: 68 + (30 - (hPts + aPts)) * 0.3
     }
   ];
 
   candidates.sort((a, b) => b.score - a.score);
   const best = candidates[0];
-  const confidence = Math.max(66, Math.min(89, Math.round(best.score)));
+
+  const maxConf = hasRealForm ? 89 : 74;
+  const confidence = Math.max(66, Math.min(maxConf, Math.round(best.score)));
+  const odd = best.family === 'btts_no'
+    ? Number((1.85 + (hasRealForm ? 0 : 0.25)).toFixed(2))
+    : Number(best.odd.toFixed(2));
 
   return {
     prediction: best.market,
     family: best.family,
-    odd: Number(best.odd.toFixed(2)),
+    odd,
     confidence,
-    alternatives: candidates.slice(1, 3),
-    metrics: {
-      hPower: Number(hPower.toFixed(2)),
-      aPower: Number(aPower.toFixed(2)),
-      pHome: Math.round(pHome * 100),
-      pDraw: Math.round(pDraw * 100),
-      pAway: Math.round(pAway * 100)
-    }
+    alternatives: candidates.slice(1, 3)
   };
 }
 
@@ -295,8 +291,8 @@ function buildFallbackData() {
   });
 
   state.picks = picks;
-  state.freePick = picks.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || picks[0] || null;
   state.combos = buildUniqueCombos(picks);
+  state.freePick = state.picks.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || state.picks[0] || null;
   state.source = 'demo';
 }
 
@@ -312,8 +308,8 @@ function reevaluateLegForCombo(leg, usedFamilies, comboIndex) {
     away: leg.away,
     hRank: fac.standings?.homeRank ?? 8,
     aRank: fac.standings?.awayRank ?? 10,
-    hForm: fac.form?.home ?? 'WDWDW',
-    aForm: fac.form?.away ?? 'WDLWD',
+    hForm: fac.form?.home ?? '',
+    aForm: fac.form?.away ?? '',
     hHomeForm: fac.homeForm ?? '',
     aAwayForm: fac.awayForm ?? '',
     h2hHomeWins: fac.h2h?.homeWins ?? 2,
@@ -386,7 +382,6 @@ function buildUniqueCombos(picks) {
     }
   }
 
-  // Resynchronise les sélections corrigées des combinés VIP dans state.picks
   if (correctedMap.size > 0) {
     state.picks = picks.map((p) => correctedMap.get(p.id) || p);
   }
@@ -420,8 +415,8 @@ async function syncFromServer() {
           away,
           hRank: fac?.standings?.homeRank ?? 8,
           aRank: fac?.standings?.awayRank ?? 10,
-          hForm: fac?.form?.home ?? 'WDWDW',
-          aForm: fac?.form?.away ?? 'WDLWD',
+          hForm: fac?.form?.home ?? '',
+          aForm: fac?.form?.away ?? '',
           hHomeForm: fac?.homeForm ?? '',
           aAwayForm: fac?.awayForm ?? '',
           h2hHomeWins: fac?.h2h?.homeWins ?? 2,
@@ -448,8 +443,16 @@ async function syncFromServer() {
         };
       });
 
-      state.picks = mapped;
-      state.combos = buildUniqueCombos(mapped);
+      const seen = new Set();
+      const deduped = mapped.filter((item) => {
+        const key = `${item.home.toLowerCase()}|${item.away.toLowerCase()}|${item.time}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+
+      state.picks = deduped;
+      state.combos = buildUniqueCombos(deduped);
       state.freePick = state.picks.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || state.picks[0] || null;
       state.source = 'api-sports';
     } else {
