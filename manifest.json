@@ -1,0 +1,31 @@
+{
+  "name": "PronoPulse-IA — Pronostics Football",
+  "short_name": "PronoPulse-IA",
+  "description": "Application de pronostics football propulsée par l'IA : analyses de forme, classements, confrontations (H2H), blessures et combinés VIP.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B3B8C",
+  "theme_color": "#0B3B8C",
+  "orientation": "portrait-primary",
+  "lang": "fr",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

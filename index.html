@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0B3B8C" />
+  <title>PronoPulse-IA — Pronostics Football Analysés</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">PP</div>
+      <div>
+        <div class="brand-title">PronoPulse-IA</div>
+        <div id="today-label" class="brand-sub">Chargement...</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="btn-sync" class="btn btn-outline btn-sm" type="button">Actualiser</button>
+      <button id="btn-open-auth" class="btn btn-orange btn-sm" type="button">Connexion</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1>Analyses Football Synchronisées</h1>
+      <p>Classements, état de forme sur les 5 derniers matchs, historique des confrontations (H2H), blessures et actualité internationale.</p>
+      <div class="stats-row">
+        <div class="stat-pill">Matchs du jour: <strong id="stat-count">0</strong></div>
+        <div class="stat-pill">Analyses IA actives</div>
+      </div>
+    </section>
+
+    <div id="user-banner" class="banner hidden"></div>
+
+    <nav class="tabs" aria-label="Navigation principale">
+      <button class="tab-btn active" data-tab="free" type="button">Pronostic Gratuit</button>
+      <button class="tab-btn" data-tab="combos" type="button">3 Combinés VIP</button>
+      <button class="tab-btn" data-tab="picks" type="button">Sélections du Jour</button>
+      <button class="tab-btn" data-tab="vip" type="button">Abonnement VIP</button>
+    </nav>
+
+    <section id="tab-free" class="tab-panel"></section>
+    <section id="tab-combos" class="tab-panel hidden"></section>
+    <section id="tab-picks" class="tab-panel hidden"></section>
+    <section id="tab-vip" class="tab-panel hidden"></section>
+  </main>
+
+  <!-- Modal Connexion / Inscription / Mot de passe oublié -->
+  <div id="auth-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="auth-title">Connexion</h2>
+        <button id="auth-close" class="icon-btn" type="button">&times;</button>
+      </div>
+
+      <form id="login-form">
+        <div class="field">
+          <label for="login-id">E-mail ou numéro de téléphone</label>
+          <input id="login-id" type="text" required placeholder="exemple@mail.com ou +225..." />
+        </div>
+        <div class="field">
+          <label for="login-pw">Mot de passe</label>
+          <div class="pw-wrap">
+            <input id="login-pw" type="password" required placeholder="Votre mot de passe" />
+            <button class="pw-toggle" data-target="login-pw" type="button">Voir</button>
+          </div>
+        </div>
+        <div class="row-between">
+          <label class="checkbox-line">
+            <input id="remember-me" type="checkbox" checked />
+            <span>Rester connecté</span>
+          </label>
+          <button id="go-forgot" class="link-btn" type="button">Mot de passe oublié ?</button>
+        </div>
+        <div id="login-msg" class="msg"></div>
+        <button class="btn btn-primary full" type="submit">Se connecter</button>
+        <p class="switch-line">Pas encore inscrit ? <button id="go-register" class="link-btn" type="button">Créer un compte</button></p>
+      </form>
+
+      <form id="register-form" class="hidden">
+        <div class="field">
+          <label for="reg-name">Nom complet</label>
+          <input id="reg-name" type="text" required placeholder="Ex: Koné Moussa" />
+        </div>
+        <div class="field">
+          <label for="reg-email">E-mail</label>
+          <input id="reg-email" type="email" required placeholder="exemple@mail.com" />
+        </div>
+        <div class="field">
+          <label for="reg-phone">Téléphone (optionnel)</label>
+          <input id="reg-phone" type="tel" placeholder="+225..." />
+        </div>
+        <div class="field">
+          <label for="reg-pw">Mot de passe</label>
+          <div class="pw-wrap">
+            <input id="reg-pw" type="password" required placeholder="Minimum 6 caractères" />
+            <button class="pw-toggle" data-target="reg-pw" type="button">Voir</button>
+          </div>
+        </div>
+        <div id="reg-msg" class="msg"></div>
+        <button class="btn btn-orange full" type="submit">Créer mon compte</button>
+        <p class="switch-line">Déjà un compte ? <button id="go-login-from-reg" class="link-btn" type="button">Se connecter</button></p>
+      </form>
+
+      <form id="forget-form" class="hidden">
+        <div class="field">
+          <label for="fg-email">E-mail enregistré</label>
+          <input id="fg-email" type="email" required placeholder="exemple@mail.com" />
+        </div>
+        <div class="field">
+          <label for="fg-pw">Nouveau mot de passe</label>
+          <div class="pw-wrap">
+            <input id="fg-pw" type="password" required placeholder="Nouveau mot de passe" />
+            <button class="pw-toggle" data-target="fg-pw" type="button">Voir</button>
+          </div>
+        </div>
+        <div id="fg-msg" class="msg"></div>
+        <button class="btn btn-primary full" type="submit">Réinitialiser</button>
+        <p class="switch-line"><button id="go-login-from-fg" class="link-btn" type="button">Retour à la connexion</button></p>
+      </form>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
