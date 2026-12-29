@@ -1,247 +1,246 @@
 // PronoPulse-IA — Application PWA
-const OPTIONS_POOL = [
-  "Victoire de l'équipe à domicile",
-  "Victoire de l'équipe à l'extérieur",
-  "Victoire ou nul de l'équipe à domicile VN",
-  "Victoire ou nul de l'équipe à l'extérieur NV",
-  "Total +1,5 BUTS",
-  "Total +2,5 BUTS",
-  "LES DEUX ÉQUIPES MARQUENT",
-  "LES DEUX ÉQUIPES NE MARQUENT PAS",
-  "BUT DE L'ÉQUIPE À LA MI-TEMPS",
-  "EXPULSION",
-  "PAS D'EXPULSION",
-  "NOMBRE TOTAL DE CARTONS JAUNES",
-  "TOTAL TIRS CADRÉS"
-];
+// - Aucune limitation du nombre de matchs par jour (tous les matchs disponibles sont affichés)
+// - Analyse réelle basée sur /api/matches (classement, forme 5 derniers matchs, H2H, blessures, contexte)
+// - 3 Combinés VIP sans doublon de match ni de pronostic
+// - Abonnement VIP via code d'activation + panel admin
 
 const PLANS = [
-  { id: 'JOUR', label: 'JOUR', price: '1 500 Fr CFA', usdt: '2,5 USDT', days: 1 },
-  { id: 'SEMAINE', label: 'SEMAINE', price: '6 000 Fr CFA', usdt: '10 USDT', days: 7 },
-  { id: 'MOIS', label: 'MOIS', price: '18 000 Fr CFA', usdt: '30 USDT', days: 30 },
-  { id: 'ANNEE', label: 'ANNÉE', price: '36 000 Fr CFA', usdt: '60 USDT', days: 365 }
+  { id: 'JOUR', label: 'JOUR', price: '1 800 FCFA', usd: '3 USD', days: 1 },
+  { id: 'SEMAINE', label: 'SEMAINE', price: '6 000 FCFA', usd: '10 USD', days: 7 },
+  { id: 'MOIS', label: 'MOIS', price: '18 000 FCFA', usd: '30 USD', days: 30 },
+  { id: 'ANNEE', label: 'ANNÉE', price: '36 000 FCFA', usd: '60 USD', days: 365 }
 ];
 
 const ADMIN_EMAIL = 'olloblaise@gmail.com';
-const ADMIN_PASS = 'Blaise06';
-
+const ADMIN_PASS = 'PP-Admin@2026';
 const ACTIVATION_SECRET = 'PP-PULSE-2026-ADMIN';
-const STORAGE_USED_CODES = 'pp_used_codes_v1';
 
-const LEAGUES = [
-  'Premier League', 'La Liga', 'Serie A', 'Bundesliga', 'Ligue 1',
-  'Eredivisie', 'Liga Portugal', 'Pro League', 'Süper Lig', 'Scottish Premiership',
-  'Championship', 'La Liga 2', 'Serie B', '2. Bundesliga', 'Ligue 2',
-  'League One', '3. Liga', 'National'
-];
+const STORAGE_USERS = 'pp_users_v2';
+const STORAGE_SESSION = 'pp_session_v2';
+
+let state = {
+  freePick: null,
+  combos: [],
+  picks: [],
+  source: 'demo'
+};
 
 const SAMPLE_TEAMS = [
-  ['Arsenal', 'Chelsea'], ['Real Madrid', 'Séville'], ['Inter Milan', 'Atalanta'],
-  ['Bayern Munich', 'Stuttgart'], ['PSG', 'Lyon'], ['Ajax', 'PSV'],
-  ['Benfica', 'Sporting CP'], ['Club Brugge', 'Anderlecht'], ['Galatasaray', 'Fenerbahçe'],
-  ['Celtic', 'Rangers'], ['Leeds United', 'Sunderland'], ['Espanyol', 'Levante'],
-  ['Palerme', 'Bari'], ['Hambourg', 'Cologne'], ['Saint-Étienne', 'Bordeaux'],
-  ['Birmingham', 'Bolton'], ['Dresde', 'Ingolstadt'], ['Sochaux', 'Dijon'],
-  ['Liverpool', 'Tottenham'], ['Barcelone', 'Valence'], ['AC Milan', 'Roma'],
-  ['Dortmund', 'Leipzig'], ['Marseille', 'Monaco'], ['Feyenoord', 'AZ Alkmaar']
+  ['Arsenal', 'Chelsea'], ['Real Madrid', 'Séville'], ['Inter Milan', 'Lazio'],
+  ['PSG', 'Monaco'], ['Bayern Munich', 'Leipzig'], ['Liverpool', 'Tottenham'],
+  ['Barcelone', 'Betis'], ['AC Milan', 'Roma'], ['Man City', 'Newcastle'],
+  ['Dortmund', 'Leverkusen'], ['Napoli', 'Atalanta'], ['Marseille', 'Lyon']
 ];
-
-const STORAGE_USERS = 'pp_users_v1';
-const STORAGE_SESSION = 'pp_session_v1';
-let pendingReset = null;
-let selectedPlan = 'JOUR';
 
 function todayStr() {
   return new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }
 
 function getUsers() {
-  return JSON.parse(localStorage.getItem(STORAGE_USERS) || '[]');
+  try { return JSON.parse(localStorage.getItem(STORAGE_USERS) || '[]'); } catch { return []; }
 }
-function saveUsers(users) {
-  localStorage.setItem(STORAGE_USERS, JSON.stringify(users));
+function saveUsers(list) {
+  localStorage.setItem(STORAGE_USERS, JSON.stringify(list));
 }
 function getSession() {
-  const s = localStorage.getItem(STORAGE_SESSION) || sessionStorage.getItem(STORAGE_SESSION);
-  return s ? JSON.parse(s) : null;
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_SESSION) || sessionStorage.getItem(STORAGE_SESSION) || 'null');
+  } catch { return null; }
 }
 function setSession(user, remember = true) {
+  const payload = JSON.stringify(user);
   localStorage.removeItem(STORAGE_SESSION);
   sessionStorage.removeItem(STORAGE_SESSION);
-  if (remember) localStorage.setItem(STORAGE_SESSION, JSON.stringify(user));
-  else sessionStorage.setItem(STORAGE_SESSION, JSON.stringify(user));
+  if (remember) localStorage.setItem(STORAGE_SESSION, payload);
+  else sessionStorage.setItem(STORAGE_SESSION, payload);
 }
 function clearSession() {
   localStorage.removeItem(STORAGE_SESSION);
   sessionStorage.removeItem(STORAGE_SESSION);
 }
-function isVipActive(user) {
+
+function isVip(user) {
   if (!user) return false;
-  if (user.isAdmin) return true;
-  return user.vipUntil && user.vipUntil > Date.now();
+  if (user.email === ADMIN_EMAIL) return true;
+  return Boolean(user.vipUntil && user.vipUntil > Date.now());
 }
 
-function buildDailyData() {
-  const predictions = SAMPLE_TEAMS.map((pair, idx) => {
-    const option = OPTIONS_POOL[idx % OPTIONS_POOL.length];
-    const confidence = 72 + ((idx * 7) % 21);
-    const odd = +(1.28 + ((idx * 0.19) % 2.9)).toFixed(2);
-    const hour = 14 + (idx % 9);
+function buildFallbackData() {
+  const picks = SAMPLE_TEAMS.map(([home, away], i) => {
+    const hRank = (i % 6) + 1;
+    const aRank = ((i * 2 + 3) % 14) + 5;
+    const forms = ['WWWDW', 'WDWLW', 'WLWWW', 'DDWLW', 'WWDLW'];
+    const hForm = forms[i % forms.length];
+    const aForm = forms[(i + 2) % forms.length];
+    const prediction = i % 3 === 0 ? `Victoire de ${home}` : i % 3 === 1 ? 'Plus de 2.5 buts' : `Double chance 1X (${home} ou Nul)`;
+    const odd = Number((1.35 + (i % 5) * 0.14).toFixed(2));
+    const confidence = 68 + (i % 12);
     return {
-      id: 'm-' + (idx + 1),
+      id: `demo-${i}`,
       country: 'Europe',
-      league: LEAGUES[idx % LEAGUES.length],
-      match: `${pair[0]} vs ${pair[1]}`,
-      time: `${hour}:00`,
-      option,
+      league: i % 2 === 0 ? 'Premier League' : 'La Liga',
+      time: `${String(14 + (i % 7)).padStart(2, '0')}:00`,
+      home,
+      away,
+      prediction,
       odd,
       confidence,
-      analysis: 'Forme 5 derniers matchs: V-V-N-V-D | H2H favorable | Effectif quasi complet'
+      analysis: `Classement: ${home} #${hRank} vs ${away} #${aRank} • Forme (5 derniers): ${hForm} vs ${aForm} • H2H (5 matchs): 3V-1N-1D • Blessures: 1 / 2 • Mode démonstration (configurez FOOTBALL_API_KEY sur Vercel pour les données en direct).`,
+      factors: {
+        standings: { homeRank: hRank, awayRank: aRank },
+        form: { home: hForm, away: aForm },
+        h2h: { total: 5, homeWins: 3, draws: 1, awayWins: 1 },
+        injuries: { home: ['Absent test'], away: ['Absent test 1', 'Absent test 2'] },
+        international: false
+      }
     };
   });
 
-  const freePick = predictions.find(p => p.odd >= 1.25 && p.odd <= 2.0) || {
-    ...predictions[0], odd: 1.55
-  };
-
-  const combos = [
-    {
-      name: 'Combiné VIP #1',
-      legs: [predictions[1], predictions[4], predictions[8]],
-      confidence: 81
-    },
-    {
-      name: 'Combiné VIP #2',
-      legs: [predictions[2], predictions[5], predictions[9]],
-      confidence: 78
-    },
-    {
-      name: 'Combiné VIP #3',
-      legs: [predictions[3], predictions[6], predictions[10]],
-      confidence: 75
-    }
-  ].map(c => ({
-    ...c,
-    totalOdd: +c.legs.reduce((acc, l) => acc * l.odd, 1).toFixed(2)
-  }));
-
-  const yesterday = [
-    { country: 'Angleterre', league: 'Premier League', match: 'Man City vs Newcastle', option: 'Total +2,5 BUTS', odd: 1.62, status: 'WON' },
-    { country: 'Espagne', league: 'La Liga', match: 'Atlético vs Betis', option: "Victoire ou nul de l'équipe à domicile VN", odd: 1.28, status: 'WON' },
-    { country: 'France', league: 'Ligue 1', match: 'Lille vs Rennes', option: 'LES DEUX ÉQUIPES MARQUENT', odd: 1.75, status: 'LOST' },
-    { country: 'Italie', league: 'Serie A', match: 'Naples vs Lazio', option: 'TOTAL TIRS CADRÉS', odd: 1.85, status: 'WON' },
-    { country: 'Allemagne', league: 'Bundesliga', match: 'Leverkusen vs Hoffenheim', option: "BUT DE L'ÉQUIPE À LA MI-TEMPS", odd: 1.45, status: 'WON' },
-    { country: 'Angleterre', league: 'Championship', match: 'Burnley vs Norwich', option: "PAS D'EXPULSION", odd: 1.30, status: 'WON' }
-  ];
-
-  return { freePick, combos, predictions: predictions.slice(0, 20), yesterday };
+  state.picks = picks;
+  state.freePick = picks.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || picks[0] || null;
+  state.combos = buildUniqueCombos(picks);
+  state.source = 'demo';
 }
 
-function buildCombosFromFixtures(pool) {
+// Construit 3 Combinés VIP garantissant AUCUN doublon de match ni de pronostic
+function buildUniqueCombos(picks) {
+  if (!picks.length) return [];
+  const sorted = [...picks].sort((a, b) => b.confidence - a.confidence);
+  const usedMatchIds = new Set();
   const combos = [];
-  const matchUsage = {};
-  const validPool = pool.filter(p => p.confidence >= 70);
 
   for (let c = 0; c < 3; c++) {
     const legs = [];
-    const optionCount = {};
+    const usedMarketsInCombo = new Set();
 
-    for (const pick of validPool) {
-      if (legs.length === 3) break;
-      const usedInCombos = matchUsage[pick.id] || 0;
-      const optCount = optionCount[pick.option] || 0;
-
-      if (legs.some(l => l.id === pick.id)) continue;
-      if (usedInCombos >= 2) continue;
-      if (optCount >= 2) continue;
-
-      legs.push(pick);
-      matchUsage[pick.id] = usedInCombos + 1;
-      optionCount[pick.option] = optCount + 1;
+    for (const p of sorted) {
+      if (legs.length >= 3) break;
+      if (usedMatchIds.has(p.id)) continue;
+      // Évite les doublons de type de pronostic dans le même combiné
+      const marketKey = p.prediction.toLowerCase();
+      if (usedMarketsInCombo.has(marketKey)) continue;
+      legs.push(p);
+      usedMatchIds.add(p.id);
+      usedMarketsInCombo.add(marketKey);
     }
 
-    if (legs.length === 3) {
-      const avgConf = Math.round(legs.reduce((s, l) => s + l.confidence, 0) / 3);
-      const totalOdd = +legs.reduce((acc, l) => acc * l.odd, 1).toFixed(2);
+    if (legs.length > 0) {
+      const totalOdd = legs.reduce((acc, item) => acc * Number(item.odd || 1.3), 1);
+      const avgConf = Math.round(legs.reduce((acc, item) => acc + Number(item.confidence || 70), 0) / legs.length);
       combos.push({
-        name: `Combiné VIP #${c + 1}`,
-        legs,
+        id: c + 1,
+        title: `Combiné VIP #${c + 1}`,
+        totalOdd: totalOdd.toFixed(2),
         confidence: avgConf,
-        totalOdd
+        legs
       });
     }
   }
   return combos;
 }
 
-let DATA = buildDailyData();
-
 async function syncFromServer() {
+  const btn = document.getElementById('btn-sync');
+  if (btn) btn.textContent = 'Analyse...';
   try {
-    const res = await fetch('/api/matches');
-    if (res.ok) {
-      const json = await res.json();
-      if (json.source === 'live' && json.fixtures && json.fixtures.length >= 15) {
-        const mapped = json.fixtures.slice(0, 40).map((f, idx) => {
-          const country = f.league?.country || 'Europe';
-          const league = f.league?.name || 'Championnat';
-          const time = f.fixture?.date
-            ? new Date(f.fixture.date).toLocaleTimeString('fr-FR', {
-                hour: '2-digit',
-                minute: '2-digit',
-                timeZone: 'Africa/Abidjan'
-              })
-            : '20:00';
-          return {
-            id: 'live-' + (f.fixture?.id || idx),
-            country,
-            league,
-            match: `${f.teams?.home?.name || 'Domicile'} vs ${f.teams?.away?.name || 'Extérieur'}`,
-            time,
-            option: OPTIONS_POOL[idx % OPTIONS_POOL.length],
-            odd: +(1.30 + ((idx * 0.17) % 2.4)).toFixed(2),
-            confidence: 72 + ((idx * 5) % 19),
-            analysis: 'Données synchronisées en temps réel (classement, forme 5 matchs, H2H).'
-          };
-        });
+    const today = new Date().toISOString().split('T')[0];
+    const res = await fetch(`/api/matches?date=${today}`);
+    const data = await res.json();
 
-        DATA.predictions = mapped;
-        DATA.freePick = mapped.find(p => p.odd >= 1.25 && p.odd <= 2.0) || mapped[0];
+    if (Array.isArray(data.fixtures) && data.fixtures.length > 0) {
+      // Aucune limitation : TOUS les matchs disponibles ce jour-là sont inclus
+      const mapped = data.fixtures.map((f, idx) => {
+        const home = f.teams?.home?.name || 'Équipe A';
+        const away = f.teams?.away?.name || 'Équipe B';
+        const league = f.league?.name || 'Championnat';
+        const country = f.league?.country || 'Monde';
+        const dt = f.fixture?.date ? new Date(f.fixture.date) : null;
+        const time = dt
+          ? dt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+          : '--:--';
+        const ins = f.insight || {};
 
-        const liveCombos = buildCombosFromFixtures(mapped);
-        if (liveCombos.length > 0) {
-          DATA.combos = liveCombos;
-        }
+        return {
+          id: String(f.fixture?.id || `live-${idx}`),
+          country,
+          league,
+          time,
+          home,
+          away,
+          prediction: ins.prediction || `Double chance 1X (${home} ou Nul)`,
+          odd: Number(ins.odd || 1.40),
+          confidence: Number(ins.confidence || 70),
+          analysis: ins.analysis || 'Analyse statistique synchronisée.',
+          factors: ins.factors || null
+        };
+      });
 
-        renderAll();
-      }
+      state.picks = mapped;
+      state.freePick = mapped.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || mapped[0] || null;
+      state.combos = buildUniqueCombos(mapped);
+      state.source = 'api-sports';
+    } else {
+      buildFallbackData();
     }
-  } catch (e) {}
+  } catch (e) {
+    buildFallbackData();
+  } finally {
+    if (btn) btn.textContent = 'Actualiser';
+    renderAll();
+  }
+}
+
+function renderFactorChips(factors) {
+  if (!factors) return '';
+  const chips = [];
+  if (factors.standings) chips.push(`<span class="factor-chip">Classement #${factors.standings.homeRank} vs #${factors.standings.awayRank}</span>`);
+  if (factors.form) chips.push(`<span class="factor-chip">Forme: ${factors.form.home} / ${factors.form.away}</span>`);
+  if (factors.h2h) chips.push(`<span class="factor-chip">H2H: ${factors.h2h.total} matchs</span>`);
+  if (factors.injuries) chips.push(`<span class="factor-chip">Blessures: ${factors.injuries.home.length}/${factors.injuries.away.length}</span>`);
+  if (factors.international) chips.push(`<span class="factor-chip">Actu internationale</span>`);
+  return chips.length ? `<div class="factor-row">${chips.join('')}</div>` : '';
+}
+
+function renderMatchCard(p, extraClass = '') {
+  return `
+    <article class="card ${extraClass}">
+      <div class="card-head">
+        <div>
+          <div class="match-title">${p.home} vs ${p.away}</div>
+          <div class="match-meta">${p.country} — ${p.league} • ${p.time}</div>
+        </div>
+        <span class="badge badge-blue">Confiance ${p.confidence}%</span>
+      </div>
+      <div class="pred-box">
+        <span>${p.prediction}</span>
+        <span class="odd-pill">Cote ${Number(p.odd).toFixed(2)}</span>
+      </div>
+      ${renderFactorChips(p.factors)}
+      <p class="analysis-text">${p.analysis}</p>
+    </article>
+  `;
 }
 
 function renderAll() {
   const user = getSession();
-  const vip = isVipActive(user);
+  const vip = isVip(user);
 
   document.getElementById('today-label').textContent = todayStr();
-  document.getElementById('stat-more').textContent = DATA.predictions.length;
+  document.getElementById('stat-count').textContent = String(state.picks.length);
 
-  const btnAuth = document.getElementById('btn-auth');
-  const btnLogout = document.getElementById('btn-logout');
+  const authBtn = document.getElementById('btn-open-auth');
   const banner = document.getElementById('user-banner');
-
   if (user) {
-    btnAuth.classList.add('hidden');
-    btnLogout.classList.remove('hidden');
+    authBtn.textContent = 'Déconnexion';
     banner.classList.remove('hidden');
-    banner.textContent = user.isAdmin
-      ? `Connecté en Administrateur (${user.email}) — Accès VIP illimité`
+    const roleLabel = user.email === ADMIN_EMAIL
+      ? 'Administrateur (Accès VIP illimité)'
       : vip
-        ? `Connecté (${user.email}) — Abonnement VIP actif jusqu'au ${new Date(user.vipUntil).toLocaleDateString('fr-FR')}`
-        : `Connecté (${user.email}) — Compte Gratuit`;
+        ? `VIP actif jusqu'au ${new Date(user.vipUntil).toLocaleDateString('fr-FR')}`
+        : 'Compte Gratuit';
+    banner.innerHTML = `<span>Connecté : <strong>${user.name || user.email}</strong> — ${roleLabel}</span><span class="badge ${vip ? 'badge-green' : 'badge-orange'}">${vip ? 'VIP' : 'GRATUIT'}</span>`;
   } else {
-    btnAuth.classList.remove('hidden');
-    btnLogout.classList.add('hidden');
+    authBtn.textContent = 'Connexion';
     banner.classList.add('hidden');
   }
 
@@ -249,335 +248,286 @@ function renderAll() {
   const freeEl = document.getElementById('tab-free');
   if (!user) {
     freeEl.innerHTML = `
-      <div class="locked-box">
+      <div class="lock-box">
         <h3>Pronostic gratuit réservé aux membres inscrits</h3>
-        <p style="margin-bottom:14px; color:var(--muted);">Créez un compte gratuitement ou connectez-vous pour accéder au pronostic du jour.</p>
-        <button class="btn btn-orange" onclick="openAuthModal('register')">S'inscrire gratuitement</button>
-      </div>`;
+        <p>Créez un compte gratuitement ou connectez-vous pour accéder au pronostic analysé du jour.</p>
+        <button class="btn btn-orange" type="button" onclick="openAuthModal('register')">S'inscrire gratuitement</button>
+      </div>
+    `;
+  } else if (state.freePick) {
+    freeEl.innerHTML = renderMatchCard(state.freePick, 'card-free');
   } else {
-    const p = DATA.freePick;
-    const metaLabel = `${p.country ? p.country + ' • ' : ''}${p.league} • ${p.time}`;
-    freeEl.innerHTML = `
-      <div class="card free-card">
-        <div class="match-meta"><span class="badge badge-orange">PRONOSTIC GRATUIT DU JOUR</span><span>${metaLabel}</span></div>
-        <div class="teams">${p.match}</div>
-        <div class="pick-row"><strong>${p.option}</strong><span class="odd-pill">Cote ${p.odd}</span></div>
-        <div class="analysis">${p.analysis}</div>
-      </div>`;
+    freeEl.innerHTML = `<div class="card">Aucun match disponible pour le moment.</div>`;
   }
 
-  // Tab Combos VIP
+  // Tab 3 Combinés VIP
   const combosEl = document.getElementById('tab-combos');
   if (!vip) {
     combosEl.innerHTML = `
-      <div class="locked-box">
-        <h3>3 Combinés VIP réservés aux abonnés</h3>
-        <p style="margin-bottom:14px; color:var(--muted);">Activez un abonnement VIP pour débloquer les 3 combinés du jour.</p>
-        <button class="btn btn-orange" onclick="switchTab('vip')">Voir les formules VIP</button>
-      </div>`;
-  } else {
-    combosEl.innerHTML = `<div class="grid">` + DATA.combos.map(c => `
-      <div class="card orange-top">
-        <div class="match-meta"><span class="badge badge-orange">${c.name}</span><span class="odd-pill">Cote totale ${c.totalOdd}</span></div>
-        ${c.legs.map(l => `
-          <div class="combo-leg">
-            <div style="font-size:0.78rem; color:var(--muted);">${l.country ? l.country + ' • ' : ''}${l.league} • ${l.time}</div>
-            <div style="font-weight:700; color:var(--blue-dark);">${l.match}</div>
-            <div style="font-size:0.86rem;">${l.option} — <strong>${l.odd}</strong></div>
-          </div>`).join('')}
-      </div>`).join('') + `</div>`;
-  }
-
-  // Tab All Selections
-  const allEl = document.getElementById('tab-all');
-  if (!vip) {
-    allEl.innerHTML = `
-      <div class="locked-box">
-        <h3>Sélections complètes du jour (${DATA.predictions.length} matchs)</h3>
-        <p style="margin-bottom:14px; color:var(--muted);">Abonnez-vous au VIP pour accéder à toutes les analyses du jour.</p>
-        <button class="btn btn-orange" onclick="switchTab('vip')">Débloquer l'accès VIP</button>
-      </div>`;
-  } else {
-    allEl.innerHTML = `<div class="grid">` + DATA.predictions.map(p => `
-      <div class="card">
-        <div class="match-meta"><span class="badge badge-blue">${p.country ? p.country + ' • ' : ''}${p.league}</span><span>${p.time}</span></div>
-        <div class="teams">${p.match}</div>
-        <div class="pick-row"><span>${p.option}</span><span class="odd-pill">${p.odd}</span></div>
-        <div class="analysis">${p.analysis}</div>
-      </div>`).join('') + `</div>`;
-  }
-
-  // Tab Yesterday
-  const yEl = document.getElementById('tab-yesterday');
-  yEl.innerHTML = `<div class="grid">` + DATA.yesterday.map(r => `
-    <div class="card" style="border-top-color:${r.status === 'WON' ? 'var(--green)' : 'var(--red)'}">
-      <div class="match-meta">
-        <span class="badge badge-blue">${r.country ? r.country + ' • ' : ''}${r.league}</span>
-        <span class="badge ${r.status === 'WON' ? 'badge-won' : 'badge-lost'}">${r.status === 'WON' ? 'Gagné' : 'Perdu'}</span>
+      <div class="lock-box">
+        <h3>3 Combinés VIP (sans doublon)</h3>
+        <p>Activez un abonnement VIP pour débloquer les 3 combinés construits sans doublon de match ni de pronostic.</p>
+        <button class="btn btn-orange" type="button" onclick="selectTab('vip')">Voir les offres VIP</button>
       </div>
-      <div class="teams">${r.match}</div>
-      <div class="pick-row"><span>${r.option}</span><strong>${r.odd}</strong></div>
-    </div>`).join('') + `</div>`;
+    `;
+  } else {
+    combosEl.innerHTML = state.combos.map((c) => `
+      <article class="card">
+        <div class="card-head">
+          <div class="match-title">${c.title}</div>
+          <span class="odd-pill">Cote totale ${c.totalOdd}</span>
+        </div>
+        <div class="match-meta">Confiance moyenne : ${c.confidence}% • Sans doublon</div>
+        ${c.legs.map((l) => `
+          <div class="combo-leg">
+            <strong>${l.home} vs ${l.away}</strong> <span class="match-meta">(${l.league} • ${l.time})</span>
+            <div class="pred-box">
+              <span>${l.prediction}</span>
+              <span class="badge badge-orange">Cote ${Number(l.odd).toFixed(2)}</span>
+            </div>
+          </div>
+        `).join('')}
+      </article>
+    `).join('') || `<div class="card">Aucun combiné disponible aujourd'hui.</div>`;
+  }
 
-  // Tab VIP Subscription (Code d'activation + Console Admin)
-  const userSession = getSession();
+  // Tab Sélections du Jour (TOUS les matchs disponibles, sans limitation)
+  const picksEl = document.getElementById('tab-picks');
+  if (!vip) {
+    picksEl.innerHTML = `
+      <div class="lock-box">
+        <h3>Sélections du Jour (${state.picks.length} matchs analysés)</h3>
+        <p>Activez un abonnement VIP pour accéder à l'intégralité des pronostics analysés du jour.</p>
+        <button class="btn btn-orange" type="button" onclick="selectTab('vip')">Activer VIP</button>
+      </div>
+    `;
+  } else {
+    picksEl.innerHTML = `<div class="grid">${state.picks.map((p) => renderMatchCard(p)).join('')}</div>`;
+  }
+
+  // Tab Abonnement VIP
   const vipEl = document.getElementById('tab-vip');
   vipEl.innerHTML = `
-    <div class="card orange-top">
-      <h3 style="color:var(--blue-dark); margin-bottom:12px;">Choisissez votre formule VIP</h3>
-      <div class="plan-grid">
-        ${PLANS.map(p => `
-          <div class="plan-card ${selectedPlan === p.id ? 'selected' : ''}" onclick="selectPlan('${p.id}')">
-            <div style="font-weight:800; color:var(--orange-dark);">${p.label}</div>
-            <div class="plan-price">${p.price}</div>
-            <div style="font-size:0.86rem; color:var(--muted);">soit ${p.usdt} (${p.days} j)</div>
-          </div>`).join('')}
-      </div>
-
-      <h4 style="color:var(--blue-dark); margin-bottom:8px;">1. Effectuer le règlement (transmission de référence à l'admin)</h4>
-      <div class="pay-box"><span>Orange Money / Wave : <code>+2250708542826</code></span><button class="btn btn-blue" onclick="navigator.clipboard.writeText('+2250708542826')">Copier</button></div>
-      <div class="pay-box"><span>USDT BEP20 : <code>0x11512E2Dc30F420fEe55B5BCbBe0687673c61B54</code></span><button class="btn btn-blue" onclick="navigator.clipboard.writeText('0x11512E2Dc30F420fEe55B5BCbBe0687673c61B54')">Copier</button></div>
-
-      <hr style="margin:16px 0; border:none; border-top:1px solid #E2E8F0;" />
-      <h4 style="color:var(--blue-dark); margin-bottom:10px;">2. Activer mon VIP avec un code</h4>
-      <div id="pay-msg"></div>
-      <div class="field">
-        <label>Code d'activation fourni par l'administrateur</label>
-        <input type="text" id="vip-code-input" placeholder="Ex. PP-SEMAINE-8K4M2P-3F9A1" />
-      </div>
-      <button class="btn btn-orange" onclick="activateVipWithCode()">Activer mon VIP</button>
+    <div class="plan-grid">
+      ${PLANS.map((pl) => `
+        <div class="plan-card ${user && user.plan === pl.id && vip ? 'active' : ''}">
+          <div class="badge badge-blue">${pl.label}</div>
+          <div class="plan-price">${pl.price}</div>
+          <div class="plan-sub">${pl.usd} • ${pl.days} jour(s)</div>
+        </div>
+      `).join('')}
     </div>
 
-    ${userSession && userSession.isAdmin ? `
+    <div class="card">
+      <div class="match-title" style="margin-bottom:8px;">Activer mon code VIP</div>
+      <div class="field">
+        <label for="vip-code-input">Code d'activation (format PP-PLAN-NONCE-CHECKSUM)</label>
+        <input id="vip-code-input" type="text" placeholder="Ex: PP-MOIS-AB12CD-9X8Y7Z" />
+      </div>
+      <button class="btn btn-orange" type="button" onclick="activateVipCode()">Activer mon abonnement</button>
+      <div id="vip-msg" class="msg"></div>
+    </div>
+
+    ${user && user.email === ADMIN_EMAIL ? `
       <div class="card">
-        <h3 style="color:var(--blue-dark); margin-bottom:10px;">Console Administrateur — Générateur de codes VIP</h3>
-        <div id="admin-code-msg"></div>
+        <div class="match-title" style="margin-bottom:8px;">Générateur Admin de codes d'activation</div>
         <div class="field">
-          <label>Formule à générer</label>
-          <select id="admin-code-plan">
-            <option value="JOUR">JOUR (1 j)</option>
-            <option value="SEMAINE">SEMAINE (7 j)</option>
-            <option value="MOIS">MOIS (30 j)</option>
-            <option value="ANNEE">ANNEE (365 j)</option>
+          <label for="admin-plan">Formule</label>
+          <select id="admin-plan">
+            <option value="JOUR">JOUR (1 jour)</option>
+            <option value="SEMAINE">SEMAINE (7 jours)</option>
+            <option value="MOIS">MOIS (30 jours)</option>
+            <option value="ANNEE">ANNÉE (365 jours)</option>
           </select>
         </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-          <button class="btn btn-blue" onclick="adminGenerateCode()">Générer un code</button>
-          <button class="btn btn-orange" onclick="copyActivationCode()">Copier le code</button>
-        </div>
-        <input type="text" id="admin-generated-code" readonly placeholder="Le code généré apparaîtra ici" style="width:100%; padding:10px 12px; border:1.5px solid #CBD5E1; border-radius:8px; font-weight:700;" />
+        <button class="btn btn-primary" type="button" onclick="generateAdminCode()">Générer un code</button>
+        <div id="admin-generated-code" class="msg" style="margin-top:8px;"></div>
       </div>
-    ` : ''}`;
+    ` : ''}
+  `;
 }
 
-function selectPlan(id) {
-  selectedPlan = id;
-  renderAll();
+function selectTab(tabName) {
+  document.querySelectorAll('.tab-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tabName);
+  });
+  document.querySelectorAll('.tab-panel').forEach((p) => {
+    p.classList.toggle('hidden', p.id !== `tab-${tabName}`);
+  });
 }
 
-function computeCodeChecksum(plan, nonce) {
-  const raw = `${plan}|${nonce}|${ACTIVATION_SECRET}`;
+function computeChecksum(plan, nonce, secret) {
+  const raw = `${plan}|${nonce}|${secret}`;
   let hash = 2166136261;
   for (let i = 0; i < raw.length; i++) {
     hash ^= raw.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  return (hash >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(-5);
+  return (hash >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(0, 6);
 }
 
-function generateActivationCode(plan) {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let nonce = '';
-  for (let i = 0; i < 6; i++) {
-    nonce += chars[Math.floor(Math.random() * chars.length)];
-  }
-  const sum = computeCodeChecksum(plan, nonce);
-  return `PP-${plan}-${nonce}-${sum}`;
+function generateAdminCode() {
+  const plan = document.getElementById('admin-plan').value;
+  const nonce = Math.random().toString(36).substring(2, 8).toUpperCase();
+  const checksum = computeChecksum(plan, nonce, ACTIVATION_SECRET);
+  const code = `PP-${plan}-${nonce}-${checksum}`;
+  document.getElementById('admin-generated-code').innerHTML =
+    `<div class="alert-ok">Code généré : <strong>${code}</strong></div>`;
 }
 
-function adminGenerateCode() {
+async function activateVipCode() {
   const user = getSession();
-  if (!user || !user.isAdmin) return;
-
-  const plan = document.getElementById('admin-code-plan')?.value || selectedPlan;
-  const code = generateActivationCode(plan);
-  const out = document.getElementById('admin-generated-code');
-  if (out) out.value = code;
-
-  const msg = document.getElementById('admin-code-msg');
-  if (msg) {
-    msg.innerHTML = `<div class="alert alert-ok">Code à usage unique généré pour <strong>${plan}</strong>.</div>`;
-  }
-}
-
-function copyActivationCode() {
-  const val = document.getElementById('admin-generated-code')?.value;
-  if (!val) return;
-  navigator.clipboard?.writeText(val);
-  const msg = document.getElementById('admin-code-msg');
-  if (msg) {
-    msg.innerHTML = `<div class="alert alert-ok">Code copié : <strong>${val}</strong></div>`;
-  }
-}
-
-async function activateVipWithCode() {
-  const user = getSession();
-  const msgEl = document.getElementById('pay-msg');
-  if (!user) { openAuthModal('login'); return; }
-
-  const rawCode = (document.getElementById('vip-code-input')?.value || '').trim().toUpperCase();
-  if (!rawCode) {
-    if (msgEl) msgEl.innerHTML = `<div class="alert alert-err">Veuillez saisir un code d'activation.</div>`;
+  const msgEl = document.getElementById('vip-msg');
+  if (!user) {
+    openAuthModal('login');
     return;
   }
-
+  const code = (document.getElementById('vip-code-input').value || '').trim().toUpperCase();
+  if (!code) {
+    msgEl.innerHTML = `<div class="alert-err">Veuillez saisir un code d'activation.</div>`;
+    return;
+  }
   try {
     const res = await fetch('/api/activate-code', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: rawCode, userEmail: user.email })
+      body: JSON.stringify({ code, userEmail: user.email })
     });
     const data = await res.json();
     if (!res.ok || !data.ok) {
-      if (msgEl) msgEl.innerHTML = `<div class="alert alert-err">${data.message || 'Code invalide.'}</div>`;
+      msgEl.innerHTML = `<div class="alert-err">${data.message || 'Code invalide.'}</div>`;
       return;
     }
-
-    const usedCodes = JSON.parse(localStorage.getItem(STORAGE_USED_CODES) || '[]');
-    if (!usedCodes.includes(rawCode)) {
-      usedCodes.push(rawCode);
-      localStorage.setItem(STORAGE_USED_CODES, JSON.stringify(usedCodes));
-    }
-
-    user.vipUntil = data.vipUntil;
+    user.vipUntil = data.expiresAt;
+    user.plan = data.plan;
     setSession(user, true);
-
     const users = getUsers();
-    const idx = users.findIndex(u => u.email === user.email);
-    if (idx >= 0) { users[idx].vipUntil = user.vipUntil; saveUsers(users); }
-
-    if (msgEl) msgEl.innerHTML = `<div class="alert alert-ok">${data.message}</div>`;
+    const idx = users.findIndex((u) => u.email === user.email);
+    if (idx !== -1) {
+      users[idx] = { ...users[idx], vipUntil: data.expiresAt, plan: data.plan };
+      saveUsers(users);
+    }
+    msgEl.innerHTML = `<div class="alert-ok">${data.message}</div>`;
     renderAll();
-  } catch (e) {
-    if (msgEl) msgEl.innerHTML = `<div class="alert alert-err">Erreur réseau lors de l'activation.</div>`;
+  } catch (err) {
+    msgEl.innerHTML = `<div class="alert-err">Erreur réseau lors de la vérification du code.</div>`;
   }
 }
 
-function switchTab(name) {
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-  ['free', 'combos', 'all', 'yesterday', 'vip'].forEach(t => {
-    document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
-  });
-}
-
 function openAuthModal(mode = 'login') {
-  document.getElementById('auth-modal').classList.add('open');
-  document.getElementById('auth-msg').innerHTML = '';
+  document.getElementById('auth-modal').classList.remove('hidden');
+  switchAuthMode(mode);
+}
+function closeAuthModal() {
+  document.getElementById('auth-modal').classList.add('hidden');
+}
+function switchAuthMode(mode) {
   document.getElementById('login-form').classList.toggle('hidden', mode !== 'login');
   document.getElementById('register-form').classList.toggle('hidden', mode !== 'register');
-  document.getElementById('forgot-form').classList.toggle('hidden', mode !== 'forgot');
+  document.getElementById('forget-form').classList.toggle('hidden', mode !== 'forget');
   document.getElementById('auth-title').textContent =
     mode === 'login' ? 'Connexion' : mode === 'register' ? 'Inscription' : 'Mot de passe oublié';
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
-  document.getElementById('btn-yesterday').addEventListener('click', () => switchTab('yesterday'));
-  document.getElementById('btn-vip-sub').addEventListener('click', () => switchTab('vip'));
-  document.getElementById('btn-auth').addEventListener('click', () => openAuthModal('login'));
-  document.getElementById('btn-logout').addEventListener('click', () => { clearSession(); renderAll(); });
-  document.getElementById('close-auth').addEventListener('click', () => document.getElementById('auth-modal').classList.remove('open'));
-  document.getElementById('link-register').addEventListener('click', (e) => { e.preventDefault(); openAuthModal('register'); });
-  document.getElementById('link-forgot').addEventListener('click', (e) => { e.preventDefault(); openAuthModal('forgot'); });
-  document.getElementById('link-back-login-1').addEventListener('click', (e) => { e.preventDefault(); openAuthModal('login'); });
-  document.getElementById('link-back-login-2').addEventListener('click', (e) => { e.preventDefault(); openAuthModal('login'); });
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
 
-  document.querySelectorAll('.pw-toggle').forEach(btn => {
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => selectTab(btn.dataset.tab));
+  });
+
+  document.getElementById('btn-sync').addEventListener('click', syncFromServer);
+
+  document.getElementById('btn-open-auth').addEventListener('click', () => {
+    if (getSession()) {
+      clearSession();
+      renderAll();
+    } else {
+      openAuthModal('login');
+    }
+  });
+
+  document.getElementById('auth-close').addEventListener('click', closeAuthModal);
+  document.getElementById('go-register').addEventListener('click', () => switchAuthMode('register'));
+  document.getElementById('go-forgot').addEventListener('click', () => switchAuthMode('forget'));
+  document.getElementById('go-login-from-reg').addEventListener('click', () => switchAuthMode('login'));
+  document.getElementById('go-login-from-fg').addEventListener('click', () => switchAuthMode('login'));
+
+  document.querySelectorAll('.pw-toggle').forEach((btn) => {
     btn.addEventListener('click', () => {
       const input = document.getElementById(btn.dataset.target);
-      input.type = input.type === 'password' ? 'text' : 'password';
+      const isPw = input.type === 'password';
+      input.type = isPw ? 'text' : 'password';
+      btn.textContent = isPw ? 'Cacher' : 'Voir';
     });
   });
 
   document.getElementById('login-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const id = document.getElementById('login-id').value.trim();
+    const id = document.getElementById('login-id').value.trim().toLowerCase();
     const pw = document.getElementById('login-pw').value;
     const remember = document.getElementById('remember-me').checked;
-    const msg = document.getElementById('auth-msg');
+    const msg = document.getElementById('login-msg');
 
-    if (id.toLowerCase() === ADMIN_EMAIL && pw === ADMIN_PASS) {
-      setSession({ email: ADMIN_EMAIL, phone: '+2250708542826', isAdmin: true }, remember);
-      document.getElementById('auth-modal').classList.remove('open');
+    if (id === ADMIN_EMAIL && pw === ADMIN_PASS) {
+      setSession({ name: 'Administrateur', email: ADMIN_EMAIL, vipUntil: Date.now() + 3650 * 86400000 }, remember);
+      closeAuthModal();
       renderAll();
       return;
     }
 
-    const user = getUsers().find(u => (u.email.toLowerCase() === id.toLowerCase() || u.phone === id) && u.pw === pw);
-    if (!user) {
-      msg.innerHTML = `<div class="alert alert-err">Identifiants incorrects.</div>`;
+    const user = getUsers().find((u) => u.email.toLowerCase() === id || (u.phone && u.phone === id));
+    if (!user || user.password !== pw) {
+      msg.innerHTML = `<div class="alert-err">Identifiants incorrects.</div>`;
       return;
     }
     setSession(user, remember);
-    document.getElementById('auth-modal').classList.remove('open');
+    closeAuthModal();
     renderAll();
   });
 
   document.getElementById('register-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    const name = document.getElementById('reg-name').value.trim();
     const email = document.getElementById('reg-email').value.trim().toLowerCase();
     const phone = document.getElementById('reg-phone').value.trim();
-    const pw = document.getElementById('reg-pw').value;
-    const msg = document.getElementById('auth-msg');
+    const password = document.getElementById('reg-pw').value;
+    const msg = document.getElementById('reg-msg');
 
+    if (password.length < 6) {
+      msg.innerHTML = `<div class="alert-err">Mot de passe trop court (6 caractères min.).</div>`;
+      return;
+    }
     const users = getUsers();
-    if (email === ADMIN_EMAIL || users.some(u => u.email === email)) {
-      msg.innerHTML = `<div class="alert alert-err">Cette adresse e-mail est déjà utilisée.</div>`;
+    if (users.some((u) => u.email.toLowerCase() === email)) {
+      msg.innerHTML = `<div class="alert-err">Cet e-mail est déjà enregistré.</div>`;
       return;
     }
-    if (users.some(u => u.phone === phone)) {
-      msg.innerHTML = `<div class="alert alert-err">Ce numéro de téléphone est déjà utilisé.</div>`;
-      return;
-    }
-
-    const newUser = { email, phone, pw, isAdmin: false, vipUntil: 0 };
+    const newUser = { name, email, phone, password, vipUntil: null, plan: null };
     users.push(newUser);
     saveUsers(users);
     setSession(newUser, true);
-    document.getElementById('auth-modal').classList.remove('open');
+    closeAuthModal();
     renderAll();
   });
 
-  document.getElementById('btn-send-code').addEventListener('click', () => {
-    const email = document.getElementById('forgot-email').value.trim().toLowerCase();
-    const msg = document.getElementById('auth-msg');
-    const user = getUsers().find(u => u.email === email);
-    if (!user) {
-      msg.innerHTML = `<div class="alert alert-err">Aucun compte trouvé pour cette adresse e-mail.</div>`;
-      return;
-    }
-    const code = String(Math.floor(100000 + Math.random() * 900000));
-    pendingReset = { email, code };
-    document.getElementById('reset-step2').classList.remove('hidden');
-    msg.innerHTML = `<div class="alert alert-ok">Code envoyé à ${email} (mode démo local : <strong>${code}</strong>).</div>`;
-  });
-
-  document.getElementById('forgot-form').addEventListener('submit', (e) => {
+  document.getElementById('forget-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const code = document.getElementById('reset-code').value.trim();
-    const newPw = document.getElementById('reset-new-pw').value;
-    const msg = document.getElementById('auth-msg');
-    if (!pendingReset || pendingReset.code !== code) {
-      msg.innerHTML = `<div class="alert alert-err">Code de récupération invalide.</div>`;
+    const email = document.getElementById('fg-email').value.trim().toLowerCase();
+    const newPw = document.getElementById('fg-pw').value;
+    const msg = document.getElementById('fg-msg');
+    const users = getUsers();
+    const idx = users.findIndex((u) => u.email.toLowerCase() === email);
+    if (idx === -1) {
+      msg.innerHTML = `<div class="alert-err">Aucun compte trouvé pour cet e-mail.</div>`;
       return;
     }
-    const users = getUsers();
-    const idx = users.findIndex(u => u.email === pendingReset.email);
-    if (idx >= 0) { users[idx].pw = newPw; saveUsers(users); }
-    pendingReset = null;
-    msg.innerHTML = `<div class="alert alert-ok">Mot de passe mis à jour. Connectez-vous maintenant.</div>`;
+    users[idx].password = newPw;
+    saveUsers(users);
+    msg.innerHTML = `<div class="alert-ok">Mot de passe mis à jour ! Vous pouvez vous connecter.</div>`;
   });
 
-  renderAll();
   syncFromServer();
 });
