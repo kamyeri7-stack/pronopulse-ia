@@ -1,7 +1,8 @@
 // PronoPulse-IA — Application PWA
-// - Aucune limitation du nombre de matchs par jour (tous les matchs disponibles sont affichés)
-// - Analyse réelle basée sur /api/matches (classement, forme 5 derniers matchs, H2H, blessures, contexte)
-// - Moteur multi-marchés basé sur le score de confiance (V1, V2, VN, NV, MT, +1.5, +2.5, BTTS, -3.5)
+// - Aucune limitation du nombre de matchs par jour (tous les matchs autorisés sont affichés)
+// - Analyse réelle basée sur /api/matches (UNIQUEMENT classement, forme 5 derniers matchs, H2H)
+// - Moteur multi-marchés basé sur le score de confiance (V1, V2, VN, NV, MT, +1.5, +2.5, BTTS Oui)
+// - Filtre strict : 10 D1, 5 D2, LDC, Europa, Conférence, Nations, CAN, Mondial, CdM Clubs, Coupes ANG/ITA/FRA/ESP
 // - 3 Combinés VIP sans doublon de match avec alternance des options
 // - Abonnement VIP via code d'activation + passerelle WhatsApp Admin + panel admin
 
@@ -19,20 +20,56 @@ const ADMIN_WHATSAPP = '2250708542826'; // +2250708542826
 
 const STORAGE_USERS = 'pp_users_v2';
 const STORAGE_SESSION = 'pp_session_v2';
+const NO_PICKS_MESSAGE = "pas de pronostique disponible aujourd'hui";
+
+// Compétitions autorisées :
+// - 10 championnats D1
+// - 5 championnats D2
+// - LDC, Europa, Conférence, Nations, CAN, Coupe du Monde des pays, Coupe du Monde des clubs champions
+// - Coupes d'Angleterre, d'Italie, de France et d'Espagne
+const ALLOWED_COMPETITIONS = [
+  // 10 meilleures 1res divisions
+  'premier league', 'la liga', 'serie a', 'bundesliga', 'ligue 1',
+  'primeira liga', 'liga portugal', 'eredivisie', 'super lig', 'süper lig',
+  'pro league', 'jupiler pro league', 'premiership', 'scottish premiership',
+  // 5 meilleures 2es divisions
+  'championship', 'efl championship', 'laliga 2', 'segunda division',
+  'serie b', '2. bundesliga', 'bundesliga 2', 'ligue 2',
+  // Compétitions continentales & internationales
+  'uefa champions league', 'champions league',
+  'uefa europa league', 'europa league',
+  'uefa europa conference league', 'conference league',
+  'uefa nations league', 'ligue des nations', 'nations league',
+  'africa cup of nations', 'afcon', 'coupe d\'afrique des nations', 'can',
+  'world cup', 'fifa world cup', 'coupe du monde',
+  'club world cup', 'fifa club world cup', 'coupe du monde des clubs',
+  // Coupes nationales (Angleterre, Italie, France, Espagne)
+  'fa cup', 'coupe d\'angleterre',
+  'coppa italia', 'coupe d\'italie',
+  'coupe de france',
+  'copa del rey', 'coupe d\'espagne'
+];
 
 let state = {
   freePick: null,
   combos: [],
   picks: [],
-  source: 'demo'
+  source: 'api-sports'
 };
 
-const SAMPLE_TEAMS = [
-  ['Arsenal', 'Chelsea'], ['Real Madrid', 'Séville'], ['Inter Milan', 'Lazio'],
-  ['PSG', 'Monaco'], ['Bayern Munich', 'Leipzig'], ['Liverpool', 'Tottenham'],
-  ['Barcelone', 'Betis'], ['AC Milan', 'Roma'], ['Man City', 'Newcastle'],
-  ['Dortmund', 'Leverkusen'], ['Napoli', 'Atalanta'], ['Marseille', 'Lyon']
-];
+function normalizeText(str = '') {
+  return String(str)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+function isAllowedCompetition(league = '', country = '') {
+  const hay = `${normalizeText(country)} ${normalizeText(league)}`.trim();
+  if (!hay) return false;
+  return ALLOWED_COMPETITIONS.some((comp) => hay.includes(normalizeText(comp)));
+}
 
 function todayStr() {
   return new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -82,9 +119,9 @@ function formPoints(formStr = '') {
   return [...s].reduce((sum, ch) => sum + (ch === 'W' ? 3 : ch === 'D' ? 1 : 0), 0);
 }
 
-function weightedFormPoints(formStr = '', contextMult = 1.0) {
+function weightedFormPoints(formStr = '') {
   const s = normalizeForm(formStr);
-  if (!s) return 1.5 * contextMult;
+  if (!s) return 1.5;
   const weights = [0.6, 0.75, 0.9, 1.05, 1.2];
   let num = 0;
   let den = 0;
@@ -94,7 +131,7 @@ function weightedFormPoints(formStr = '', contextMult = 1.0) {
     num += pts * w;
     den += w;
   });
-  return (num / den) * contextMult;
+  return num / den;
 }
 
 function estimateOddFromProb(prob, minOdd = 1.25, maxOdd = 3.6) {
@@ -102,6 +139,7 @@ function estimateOddFromProb(prob, minOdd = 1.25, maxOdd = 3.6) {
   return Number(Math.max(minOdd, Math.min(maxOdd, 1 / (p * 0.93))).toFixed(2));
 }
 
+// Analyse basée UNIQUEMENT sur : classement, forme 5 derniers matchs, H2H
 function evaluateBestMarket({
   home,
   away,
@@ -109,15 +147,9 @@ function evaluateBestMarket({
   aRank = 10,
   hForm = '',
   aForm = '',
-  hHomeForm = '',
-  aAwayForm = '',
   h2hHomeWins = 2,
   h2hAwayWins = 1,
-  h2hTotal = 5,
-  hInj = 0,
-  aInj = 0,
-  isIntl = false,
-  preferAwayContext = false
+  h2hTotal = 5
 }) {
   const cleanH = normalizeForm(hForm);
   const cleanA = normalizeForm(aForm);
@@ -126,22 +158,15 @@ function evaluateBestMarket({
   const hPts = cleanH ? formPoints(cleanH) : 7.5;
   const aPts = cleanA ? formPoints(cleanA) : 7.5;
 
-  const hGlobalRate = weightedFormPoints(cleanH, 1.0);
-  const aGlobalRate = weightedFormPoints(cleanA, 1.0);
-  const hCtxRate = hHomeForm ? weightedFormPoints(hHomeForm, 1.08) : hGlobalRate * 1.03;
-  const aCtxRate = aAwayForm ? weightedFormPoints(aAwayForm, 1.08) : aGlobalRate * 0.99;
-
-  const hPower = hCtxRate * 0.65 + hGlobalRate * 0.35 - Math.min(hInj, 5) * 0.22;
-  const aPower = aCtxRate * 0.65 + aGlobalRate * 0.35 - Math.min(aInj, 5) * 0.22;
+  const hRate = weightedFormPoints(cleanH);
+  const aRate = weightedFormPoints(cleanA);
 
   const rankDiff = (aRank - hRank) / 8;
-  const powerDiff = hPower - aPower;
+  const powerDiff = hRate - aRate;
   const h2hRatioHome = h2hTotal > 0 ? h2hHomeWins / h2hTotal : 0.4;
   const h2hRatioAway = h2hTotal > 0 ? h2hAwayWins / h2hTotal : 0.35;
-  const injBalance = (aInj - hInj) * 2.5;
 
-  const homeAdvantage = preferAwayContext ? 0.04 : 0.14;
-  const edge = powerDiff * 0.55 + rankDiff * 0.35 + (h2hRatioHome - h2hRatioAway) * 0.55 + homeAdvantage;
+  const edge = powerDiff * 0.58 + rankDiff * 0.38 + (h2hRatioHome - h2hRatioAway) * 0.6;
 
   const eH = Math.exp(Math.max(-1.6, Math.min(1.6, edge)));
   const eA = Math.exp(Math.max(-1.6, Math.min(1.6, -edge)));
@@ -152,75 +177,63 @@ function evaluateBestMarket({
   const pDraw = eD / eSum;
   const pAway = eA / eSum;
 
-  const homeCanWin = hPower >= aPower - 0.15 && hGlobalRate >= 1.05 && (aPower - hPower) < 0.85;
-  const awayCanWin = aPower >= hPower - 0.15 && aGlobalRate >= 1.05;
+  const homeCanWin = hRate >= aRate - 0.15 && hRate >= 1.05 && (aRate - hRate) < 0.85;
+  const awayCanWin = aRate >= hRate - 0.15 && aRate >= 1.05;
 
   const candidates = [
     {
       market: `Victoire de l'équipe 1 (V1 — ${home})`,
       family: 'result_1',
       odd: estimateOddFromProb(pHome, 1.35, 3.4),
-      score: homeCanWin ? 60 + rankDiff * 8 + powerDiff * 13 + h2hRatioHome * 8 + injBalance + (preferAwayContext ? -6 : 0) : 35
+      score: homeCanWin ? 60 + rankDiff * 8 + powerDiff * 13 + h2hRatioHome * 9 : 35
     },
     {
       market: `Victoire de l'équipe 2 (V2 — ${away})`,
       family: 'result_2',
       odd: estimateOddFromProb(pAway, 1.35, 3.4),
-      score: awayCanWin ? 60 - rankDiff * 8 - powerDiff * 13 + h2hRatioAway * 10 - injBalance + (preferAwayContext ? 5 : 0) : 35
+      score: awayCanWin ? 60 - rankDiff * 8 - powerDiff * 13 + h2hRatioAway * 11 : 35
     },
     {
       market: `Double chance 1X (VN — ${home} ou Nul)`,
       family: 'dc_1x',
       odd: estimateOddFromProb(pHome + pDraw, 1.25, 2.05),
-      score: 67 + rankDiff * 6 + powerDiff * 9 + h2hRatioHome * 6
+      score: 67 + rankDiff * 6 + powerDiff * 9 + h2hRatioHome * 7
     },
     {
       market: `Double chance X2 (NV — Nul ou ${away})`,
       family: 'dc_x2',
       odd: estimateOddFromProb(pAway + pDraw, 1.25, 2.05),
-      score: 67 - rankDiff * 6 - powerDiff * 9 + h2hRatioAway * 7 + (preferAwayContext ? 4 : 0)
+      score: 67 - rankDiff * 6 - powerDiff * 9 + h2hRatioAway * 8
     },
     {
       market: `But de l'équipe 1 à la mi-temps (${home} MT)`,
       family: 'ht_1',
-      odd: estimateOddFromProb(0.45 + (hCtxRate / 3) * 0.25, 1.45, 2.6),
-      score: 60 + (hCtxRate / 3) * 14 + (hInj === 0 ? 3 : -3) + (isIntl ? 2 : 0)
+      odd: estimateOddFromProb(0.45 + (hRate / 3) * 0.25, 1.45, 2.6),
+      score: 60 + (hRate / 3) * 14
     },
     {
       market: `But de l'équipe 2 à la mi-temps (${away} MT)`,
       family: 'ht_2',
-      odd: estimateOddFromProb(0.42 + (aCtxRate / 3) * 0.25, 1.45, 2.7),
-      score: 59 + (aCtxRate / 3) * 14 + (aInj === 0 ? 3 : -3) + (isIntl ? 2 : 0)
+      odd: estimateOddFromProb(0.42 + (aRate / 3) * 0.25, 1.45, 2.7),
+      score: 59 + (aRate / 3) * 14
     },
     {
       market: 'Total +1.5 buts dans le match',
       family: 'goals_o15',
       odd: 1.32,
-      score: 71 + ((hPts + aPts) / 30) * 9 + (isIntl ? 2 : 0)
+      score: 71 + ((hPts + aPts) / 30) * 9 + (h2hTotal > 0 ? 2 : 0)
     },
     {
       market: 'Total +2.5 buts dans le match',
       family: 'goals_o25',
       odd: 1.78,
-      score: 63 + ((hPts + aPts) / 30) * 12 + (isIntl ? 2 : 0)
+      score: 63 + ((hPts + aPts) / 30) * 12
     },
     {
       market: 'Les deux équipes marquent (BTTS Oui)',
       family: 'btts',
       odd: 1.74,
       score: 64 + Math.min(hPts, aPts) * 0.8
-    },
-    {
-      market: 'Les deux équipes ne marquent pas (BTTS Non)',
-      family: 'btts_no',
-      odd: 1.95,
-      score: hasRealForm ? 54 + (24 - Math.min(24, hPts + aPts)) * 0.35 : 44
-    },
-    {
-      market: 'Moins de 3.5 buts dans le match',
-      family: 'goals_u35',
-      odd: 1.36,
-      score: 68 + (30 - (hPts + aPts)) * 0.3
     }
   ];
 
@@ -229,71 +242,20 @@ function evaluateBestMarket({
 
   const maxConf = hasRealForm ? 89 : 74;
   const confidence = Math.max(66, Math.min(maxConf, Math.round(best.score)));
-  const odd = best.family === 'btts_no'
-    ? Number((1.85 + (hasRealForm ? 0 : 0.25)).toFixed(2))
-    : Number(best.odd.toFixed(2));
 
   return {
     prediction: best.market,
     family: best.family,
-    odd,
+    odd: Number(best.odd.toFixed(2)),
     confidence,
     alternatives: candidates.slice(1, 3)
   };
 }
 
-function buildFallbackData() {
-  const picks = SAMPLE_TEAMS.map(([home, away], i) => {
-    const hRank = (i % 6) + 1;
-    const aRank = ((i * 2 + 3) % 14) + 5;
-    const forms = ['WWWDW', 'WDWLW', 'WLWWW', 'DDWLW', 'WWDLW'];
-    const hForm = forms[i % forms.length];
-    const aForm = forms[(i + 2) % forms.length];
-    const hInj = i % 2;
-    const aInj = i % 3;
-    const isIntl = i % 4 === 0;
-
-    const evalRes = evaluateBestMarket({
-      home,
-      away,
-      hRank,
-      aRank,
-      hForm,
-      aForm,
-      h2hHomeWins: 2 + (i % 2),
-      h2hAwayWins: 1 + (i % 2),
-      h2hTotal: 5,
-      hInj,
-      aInj,
-      isIntl
-    });
-
-    return {
-      id: `demo-${i}`,
-      country: 'Europe',
-      league: i % 2 === 0 ? 'Premier League' : 'La Liga',
-      time: `${String(14 + (i % 7)).padStart(2, '0')}:00`,
-      home,
-      away,
-      prediction: evalRes.prediction,
-      family: evalRes.family,
-      odd: evalRes.odd,
-      confidence: evalRes.confidence,
-      analysis: `Classement: ${home} #${hRank} vs ${away} #${aRank} • Forme (5 derniers): ${hForm} vs ${aForm} • H2H (5 matchs) • Blessures: ${hInj} / ${aInj} • Mode démonstration (configurez FOOTBALL_API_KEY sur Vercel pour les données en direct).`,
-      factors: {
-        standings: { homeRank: hRank, awayRank: aRank },
-        form: { home: hForm, away: aForm },
-        h2h: { total: 5, homeWins: 2 + (i % 2), draws: 1, awayWins: 1 + (i % 2) },
-        injuries: { home: Array(hInj).fill('Absent'), away: Array(aInj).fill('Absent') },
-        international: isIntl
-      }
-    };
-  });
-
-  state.picks = picks;
-  state.combos = buildUniqueCombos(picks);
-  state.freePick = state.picks.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || state.picks[0] || null;
-  state.source = 'demo';
+function clearNoPicksState() {
+  state.picks = [];
+  state.combos = [];
+  state.freePick = null;
 }
 
 function reevaluateLegForCombo(leg, usedFamilies, comboIndex) {
@@ -310,15 +272,9 @@ function reevaluateLegForCombo(leg, usedFamilies, comboIndex) {
     aRank: fac.standings?.awayRank ?? 10,
     hForm: fac.form?.home ?? '',
     aForm: fac.form?.away ?? '',
-    hHomeForm: fac.homeForm ?? '',
-    aAwayForm: fac.awayForm ?? '',
     h2hHomeWins: fac.h2h?.homeWins ?? 2,
     h2hAwayWins: fac.h2h?.awayWins ?? 1,
-    h2hTotal: fac.h2h?.total ?? 0,
-    hInj: fac.injuries?.home?.length ?? 0,
-    aInj: fac.injuries?.away?.length ?? 0,
-    isIntl: Boolean(fac.international),
-    preferAwayContext: Boolean(awayStronger || comboIndex === 1)
+    h2hTotal: fac.h2h?.total ?? 0
   });
 
   const chosen =
@@ -398,7 +354,17 @@ async function syncFromServer() {
     const data = await res.json();
 
     if (Array.isArray(data.fixtures) && data.fixtures.length > 0) {
-      const mapped = data.fixtures.map((f, idx) => {
+      const filteredFixtures = data.fixtures.filter((f) =>
+        isAllowedCompetition(f.league?.name || '', f.league?.country || '')
+      );
+
+      if (!filteredFixtures.length) {
+        clearNoPicksState();
+        state.source = 'api-sports';
+        return;
+      }
+
+      const mapped = filteredFixtures.map((f, idx) => {
         const home = f.teams?.home?.name || 'Équipe A';
         const away = f.teams?.away?.name || 'Équipe B';
         const league = f.league?.name || 'Championnat';
@@ -417,15 +383,18 @@ async function syncFromServer() {
           aRank: fac?.standings?.awayRank ?? 10,
           hForm: fac?.form?.home ?? '',
           aForm: fac?.form?.away ?? '',
-          hHomeForm: fac?.homeForm ?? '',
-          aAwayForm: fac?.awayForm ?? '',
           h2hHomeWins: fac?.h2h?.homeWins ?? 2,
           h2hAwayWins: fac?.h2h?.awayWins ?? 1,
-          h2hTotal: fac?.h2h?.total ?? 0,
-          hInj: fac?.injuries?.home?.length ?? 0,
-          aInj: fac?.injuries?.away?.length ?? 0,
-          isIntl: Boolean(fac?.international)
+          h2hTotal: fac?.h2h?.total ?? 0
         });
+
+        const cleanFactors = fac
+          ? {
+              standings: fac.standings || null,
+              form: fac.form || null,
+              h2h: fac.h2h || null
+            }
+          : null;
 
         return {
           id: String(f.fixture?.id || `live-${idx}`),
@@ -438,8 +407,8 @@ async function syncFromServer() {
           family: evalRes.family,
           odd: Number(evalRes.odd),
           confidence: Number(evalRes.confidence),
-          analysis: ins.analysis || 'Analyse statistique synchronisée.',
-          factors: fac
+          analysis: `Classement, forme (5 derniers matchs) et H2H • ${league}.`,
+          factors: cleanFactors
         };
       });
 
@@ -451,15 +420,23 @@ async function syncFromServer() {
         return true;
       });
 
+      if (!deduped.length) {
+        clearNoPicksState();
+        state.source = 'api-sports';
+        return;
+      }
+
       state.picks = deduped;
       state.combos = buildUniqueCombos(deduped);
       state.freePick = state.picks.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || state.picks[0] || null;
       state.source = 'api-sports';
     } else {
-      buildFallbackData();
+      clearNoPicksState();
+      state.source = 'empty';
     }
   } catch (e) {
-    buildFallbackData();
+    clearNoPicksState();
+    state.source = 'empty';
   } finally {
     if (btn) btn.textContent = 'Actualiser';
     renderAll();
@@ -472,8 +449,6 @@ function renderFactorChips(factors) {
   if (factors.standings) chips.push(`<span class="factor-chip">Classement #${factors.standings.homeRank} vs #${factors.standings.awayRank}</span>`);
   if (factors.form) chips.push(`<span class="factor-chip">Forme: ${factors.form.home} / ${factors.form.away}</span>`);
   if (factors.h2h) chips.push(`<span class="factor-chip">H2H: ${factors.h2h.total} matchs</span>`);
-  if (factors.injuries) chips.push(`<span class="factor-chip">Blessures: ${factors.injuries.home.length}/${factors.injuries.away.length}</span>`);
-  if (factors.international) chips.push(`<span class="factor-chip">Actu internationale</span>`);
   return chips.length ? `<div class="factor-row">${chips.join('')}</div>` : '';
 }
 
@@ -543,7 +518,7 @@ function renderAll() {
   } else if (state.freePick) {
     freeEl.innerHTML = renderMatchCard(state.freePick, 'card-free');
   } else {
-    freeEl.innerHTML = `<div class="card">Aucun match disponible pour le moment.</div>`;
+    freeEl.innerHTML = `<div class="card">${NO_PICKS_MESSAGE}</div>`;
   }
 
   // Tab 3 Combinés VIP
@@ -574,7 +549,7 @@ function renderAll() {
           </div>
         `).join('')}
       </article>
-    `).join('') || `<div class="card">Aucun combiné disponible aujourd'hui.</div>`;
+    `).join('') || `<div class="card">${NO_PICKS_MESSAGE}</div>`;
   }
 
   // Tab Sélections du Jour (TOUS les matchs disponibles, sans limitation)
@@ -587,6 +562,8 @@ function renderAll() {
         <button class="btn btn-orange" type="button" onclick="selectTab('vip')">Activer VIP</button>
       </div>
     `;
+  } else if (!state.picks.length) {
+    picksEl.innerHTML = `<div class="card">${NO_PICKS_MESSAGE}</div>`;
   } else {
     picksEl.innerHTML = `<div class="grid">${state.picks.map((p) => renderMatchCard(p)).join('')}</div>`;
   }
