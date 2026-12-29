@@ -1,11 +1,12 @@
 // PronoPulse-IA — Application PWA
 // - Aucune limitation du nombre de matchs par jour (tous les matchs disponibles sont affichés)
 // - Analyse réelle basée sur /api/matches (classement, forme 5 derniers matchs, H2H, blessures, contexte)
-// - 3 Combinés VIP sans doublon de match ni de pronostic
-// - Abonnement VIP via code d'activation + panel admin
+// - Moteur multi-marchés basé sur le score de confiance (V1, V2, VN, NV, MT, +1.5, +2.5, BTTS, -3.5)
+// - 3 Combinés VIP sans doublon de match avec alternance des options
+// - Abonnement VIP via code d'activation + passerelle WhatsApp Admin + panel admin
 
 const PLANS = [
-  { id: 'JOUR', label: 'JOUR', price: '1 800 FCFA', usd: '3 USD', days: 1 },
+  { id: 'JOUR', label: 'JOUR', price: '2 000 FCFA', usd: '3 USD', days: 1 },
   { id: 'SEMAINE', label: 'SEMAINE', price: '6 000 FCFA', usd: '10 USD', days: 7 },
   { id: 'MOIS', label: 'MOIS', price: '18 000 FCFA', usd: '30 USD', days: 30 },
   { id: 'ANNEE', label: 'ANNÉE', price: '36 000 FCFA', usd: '60 USD', days: 365 }
@@ -14,6 +15,7 @@ const PLANS = [
 const ADMIN_EMAIL = 'olloblaise@gmail.com';
 const ADMIN_PASS = 'PP-Admin@2026';
 const ACTIVATION_SECRET = 'PP-PULSE-2026-ADMIN';
+const ADMIN_WHATSAPP = '2250708542826'; // +2250708542826
 
 const STORAGE_USERS = 'pp_users_v2';
 const STORAGE_SESSION = 'pp_session_v2';
@@ -65,6 +67,116 @@ function isVip(user) {
   return Boolean(user.vipUntil && user.vipUntil > Date.now());
 }
 
+function formPoints(formStr = '') {
+  const s = String(formStr).slice(-5).toUpperCase();
+  if (!s) return 7.5;
+  return [...s].reduce((sum, ch) => sum + (ch === 'W' ? 3 : ch === 'D' ? 1 : 0), 0);
+}
+
+function evaluateBestMarket({
+  home,
+  away,
+  hRank = 8,
+  aRank = 10,
+  hForm = 'WDWDW',
+  aForm = 'WDLWD',
+  h2hHomeWins = 2,
+  h2hAwayWins = 1,
+  h2hTotal = 5,
+  hInj = 0,
+  aInj = 0,
+  isIntl = false
+}) {
+  const hPts = formPoints(hForm);
+  const aPts = formPoints(aForm);
+  const rankDiff = (aRank - hRank) / 10;
+  const formDiff = (hPts - aPts) / 15;
+  const h2hRatioHome = h2hTotal > 0 ? h2hHomeWins / h2hTotal : 0.45;
+  const h2hRatioAway = h2hTotal > 0 ? h2hAwayWins / h2hTotal : 0.25;
+  const injBalance = (aInj - hInj) * 2.5;
+
+  const candidates = [
+    {
+      market: `Victoire de l'équipe 1 (V1 — ${home})`,
+      family: 'result_1',
+      odd: 1.85,
+      score: 62 + rankDiff * 9 + formDiff * 14 + h2hRatioHome * 10 + injBalance
+    },
+    {
+      market: `Victoire de l'équipe 2 (V2 — ${away})`,
+      family: 'result_2',
+      odd: 2.35,
+      score: 56 - rankDiff * 10 - formDiff * 14 + h2hRatioAway * 12 - injBalance
+    },
+    {
+      market: `Double chance 1X (VN — ${home} ou Nul)`,
+      family: 'dc_1x',
+      odd: 1.34,
+      score: 70 + rankDiff * 6 + formDiff * 9 + h2hRatioHome * 8 + injBalance * 0.6
+    },
+    {
+      market: `Double chance X2 (NV — Nul ou ${away})`,
+      family: 'dc_x2',
+      odd: 1.48,
+      score: 65 - rankDiff * 7 - formDiff * 9 + h2hRatioAway * 9 - injBalance * 0.6
+    },
+    {
+      market: `But de l'équipe 1 à la mi-temps (${home} MT)`,
+      family: 'ht_1',
+      odd: 1.72,
+      score: 64 + (hPts / 15) * 12 + (hInj === 0 ? 4 : -2) + (isIntl ? 2 : 0)
+    },
+    {
+      market: `But de l'équipe 2 à la mi-temps (${away} MT)`,
+      family: 'ht_2',
+      odd: 1.95,
+      score: 61 + (aPts / 15) * 12 + (aInj === 0 ? 4 : -2) + (isIntl ? 2 : 0)
+    },
+    {
+      market: 'Total +1.5 buts dans le match',
+      family: 'goals_o15',
+      odd: 1.32,
+      score: 72 + ((hPts + aPts) / 30) * 10 + (h2hTotal > 0 ? 3 : 0)
+    },
+    {
+      market: 'Total +2.5 buts dans le match',
+      family: 'goals_o25',
+      odd: 1.78,
+      score: 63 + ((hPts + aPts) / 30) * 14 + (isIntl ? -2 : 3)
+    },
+    {
+      market: 'Les deux équipes marquent (BTTS Oui)',
+      family: 'btts',
+      odd: 1.74,
+      score: 65 + Math.min(hPts, aPts) * 0.9
+    },
+        {
+      market: 'Les deux équipes ne marquent pas (BTTS Non)',
+      family: 'btts_no',
+      odd: 1.90,
+      score: 62 + (30 - (hPts + aPts)) * 0.65
+    },
+    {
+      market: 'Moins de 3.5 buts dans le match',
+      family: 'goals_u35',
+      odd: 1.36,
+      score: 69 + (30 - (hPts + aPts)) * 0.35
+    }
+  ];
+
+  candidates.sort((a, b) => b.score - a.score);
+  const best = candidates[0];
+  const confidence = Math.max(66, Math.min(89, Math.round(best.score)));
+
+  return {
+    prediction: best.market,
+    family: best.family,
+    odd: Number(best.odd.toFixed(2)),
+    confidence,
+    alternatives: candidates.slice(1, 3)
+  };
+}
+
 function buildFallbackData() {
   const picks = SAMPLE_TEAMS.map(([home, away], i) => {
     const hRank = (i % 6) + 1;
@@ -72,9 +184,25 @@ function buildFallbackData() {
     const forms = ['WWWDW', 'WDWLW', 'WLWWW', 'DDWLW', 'WWDLW'];
     const hForm = forms[i % forms.length];
     const aForm = forms[(i + 2) % forms.length];
-    const prediction = i % 3 === 0 ? `Victoire de ${home}` : i % 3 === 1 ? 'Plus de 2.5 buts' : `Double chance 1X (${home} ou Nul)`;
-    const odd = Number((1.35 + (i % 5) * 0.14).toFixed(2));
-    const confidence = 68 + (i % 12);
+    const hInj = i % 2;
+    const aInj = i % 3;
+    const isIntl = i % 4 === 0;
+
+    const evalRes = evaluateBestMarket({
+      home,
+      away,
+      hRank,
+      aRank,
+      hForm,
+      aForm,
+      h2hHomeWins: 2 + (i % 2),
+      h2hAwayWins: 1 + (i % 2),
+      h2hTotal: 5,
+      hInj,
+      aInj,
+      isIntl
+    });
+
     return {
       id: `demo-${i}`,
       country: 'Europe',
@@ -82,16 +210,17 @@ function buildFallbackData() {
       time: `${String(14 + (i % 7)).padStart(2, '0')}:00`,
       home,
       away,
-      prediction,
-      odd,
-      confidence,
-      analysis: `Classement: ${home} #${hRank} vs ${away} #${aRank} • Forme (5 derniers): ${hForm} vs ${aForm} • H2H (5 matchs): 3V-1N-1D • Blessures: 1 / 2 • Mode démonstration (configurez FOOTBALL_API_KEY sur Vercel pour les données en direct).`,
+      prediction: evalRes.prediction,
+      family: evalRes.family,
+      odd: evalRes.odd,
+      confidence: evalRes.confidence,
+      analysis: `Classement: ${home} #${hRank} vs ${away} #${aRank} • Forme (5 derniers): ${hForm} vs ${aForm} • H2H (5 matchs) • Blessures: ${hInj} / ${aInj} • Mode démonstration (configurez FOOTBALL_API_KEY sur Vercel pour les données en direct).`,
       factors: {
         standings: { homeRank: hRank, awayRank: aRank },
         form: { home: hForm, away: aForm },
-        h2h: { total: 5, homeWins: 3, draws: 1, awayWins: 1 },
-        injuries: { home: ['Absent test'], away: ['Absent test 1', 'Absent test 2'] },
-        international: false
+        h2h: { total: 5, homeWins: 2 + (i % 2), draws: 1, awayWins: 1 + (i % 2) },
+        injuries: { home: Array(hInj).fill('Absent'), away: Array(aInj).fill('Absent') },
+        international: isIntl
       }
     };
   });
@@ -102,7 +231,7 @@ function buildFallbackData() {
   state.source = 'demo';
 }
 
-// Construit 3 Combinés VIP garantissant AUCUN doublon de match ni de pronostic
+// Construit 3 Combinés VIP garantissant AUCUN doublon de match et alternant les familles de marchés
 function buildUniqueCombos(picks) {
   if (!picks.length) return [];
   const sorted = [...picks].sort((a, b) => b.confidence - a.confidence);
@@ -111,17 +240,23 @@ function buildUniqueCombos(picks) {
 
   for (let c = 0; c < 3; c++) {
     const legs = [];
-    const usedMarketsInCombo = new Set();
+    const usedFamilies = new Set();
 
     for (const p of sorted) {
       if (legs.length >= 3) break;
       if (usedMatchIds.has(p.id)) continue;
-      // Évite les doublons de type de pronostic dans le même combiné
-      const marketKey = p.prediction.toLowerCase();
-      if (usedMarketsInCombo.has(marketKey)) continue;
+      const fam = p.family || p.prediction.toLowerCase();
+      if (usedFamilies.has(fam)) continue;
       legs.push(p);
       usedMatchIds.add(p.id);
-      usedMarketsInCombo.add(marketKey);
+      usedFamilies.add(fam);
+    }
+
+    for (const p of sorted) {
+      if (legs.length >= 3) break;
+      if (usedMatchIds.has(p.id)) continue;
+      legs.push(p);
+      usedMatchIds.add(p.id);
     }
 
     if (legs.length > 0) {
@@ -148,7 +283,6 @@ async function syncFromServer() {
     const data = await res.json();
 
     if (Array.isArray(data.fixtures) && data.fixtures.length > 0) {
-      // Aucune limitation : TOUS les matchs disponibles ce jour-là sont inclus
       const mapped = data.fixtures.map((f, idx) => {
         const home = f.teams?.home?.name || 'Équipe A';
         const away = f.teams?.away?.name || 'Équipe B';
@@ -159,6 +293,22 @@ async function syncFromServer() {
           ? dt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
           : '--:--';
         const ins = f.insight || {};
+        const fac = ins.factors || null;
+
+        const evalRes = evaluateBestMarket({
+          home,
+          away,
+          hRank: fac?.standings?.homeRank ?? 8,
+          aRank: fac?.standings?.awayRank ?? 10,
+          hForm: fac?.form?.home ?? 'WDWDW',
+          aForm: fac?.form?.away ?? 'WDLWD',
+          h2hHomeWins: fac?.h2h?.homeWins ?? 2,
+          h2hAwayWins: fac?.h2h?.awayWins ?? 1,
+          h2hTotal: fac?.h2h?.total ?? 0,
+          hInj: fac?.injuries?.home?.length ?? 0,
+          aInj: fac?.injuries?.away?.length ?? 0,
+          isIntl: Boolean(fac?.international)
+        });
 
         return {
           id: String(f.fixture?.id || `live-${idx}`),
@@ -167,11 +317,12 @@ async function syncFromServer() {
           time,
           home,
           away,
-          prediction: ins.prediction || `Double chance 1X (${home} ou Nul)`,
-          odd: Number(ins.odd || 1.40),
-          confidence: Number(ins.confidence || 70),
+          prediction: ins.prediction || evalRes.prediction,
+          family: evalRes.family,
+          odd: Number(ins.odd || evalRes.odd),
+          confidence: Number(ins.confidence || evalRes.confidence),
           analysis: ins.analysis || 'Analyse statistique synchronisée.',
-          factors: ins.factors || null
+          factors: fac
         };
       });
 
@@ -221,6 +372,16 @@ function renderMatchCard(p, extraClass = '') {
   `;
 }
 
+function openWhatsAppActivation(selectedPlan = '') {
+  const user = getSession();
+  const emailPart = user?.email ? ` (Compte : ${user.email})` : '';
+  const planPart = selectedPlan ? ` — Formule : ${selectedPlan}` : '';
+  const text = encodeURIComponent(
+    `Bonjour Admin PronoPulse-IA (+${ADMIN_WHATSAPP}), je souhaite obtenir mon code d'activation VIP${planPart}${emailPart}.`
+  );
+  window.open(`https://wa.me/${ADMIN_WHATSAPP}?text=${text}`, '_blank', 'noopener,noreferrer');
+}
+
 function renderAll() {
   const user = getSession();
   const vip = isVip(user);
@@ -266,7 +427,7 @@ function renderAll() {
     combosEl.innerHTML = `
       <div class="lock-box">
         <h3>3 Combinés VIP (sans doublon)</h3>
-        <p>Activez un abonnement VIP pour débloquer les 3 combinés construits sans doublon de match ni de pronostic.</p>
+        <p>Activez un abonnement VIP pour débloquer les 3 combinés construits sans doublon de match avec alternance des options.</p>
         <button class="btn btn-orange" type="button" onclick="selectTab('vip')">Voir les offres VIP</button>
       </div>
     `;
@@ -277,7 +438,7 @@ function renderAll() {
           <div class="match-title">${c.title}</div>
           <span class="odd-pill">Cote totale ${c.totalOdd}</span>
         </div>
-        <div class="match-meta">Confiance moyenne : ${c.confidence}% • Sans doublon</div>
+        <div class="match-meta">Confiance moyenne : ${c.confidence}% • Options alternées • Sans doublon</div>
         ${c.legs.map((l) => `
           <div class="combo-leg">
             <strong>${l.home} vs ${l.away}</strong> <span class="match-meta">(${l.league} • ${l.time})</span>
@@ -324,7 +485,12 @@ function renderAll() {
         <label for="vip-code-input">Code d'activation (format PP-PLAN-NONCE-CHECKSUM)</label>
         <input id="vip-code-input" type="text" placeholder="Ex: PP-MOIS-AB12CD-9X8Y7Z" />
       </div>
-      <button class="btn btn-orange" type="button" onclick="activateVipCode()">Activer mon abonnement</button>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+        <button class="btn btn-orange" type="button" onclick="activateVipCode()">Activer mon abonnement</button>
+        <button class="btn btn-primary" type="button" onclick="openWhatsAppActivation(document.getElementById('admin-plan')?.value || '')">
+          Demander mon code sur WhatsApp (+2250708542826)
+        </button>
+      </div>
       <div id="vip-msg" class="msg"></div>
     </div>
 
