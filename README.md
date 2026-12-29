@@ -16,4 +16,4 @@
 2. Vérifiez vos variables d'environnement sur Vercel :
    - `FOOTBALL_API_KEY` : votre clé API-Sports (API-Football)
    - `ACTIVATION_SECRET` : votre secret de génération de codes d'activation 
-3. Redéployez le projet sur Vercel.
+3. Redéployez le projet sur Vercel. 
