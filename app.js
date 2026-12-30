@@ -1,6 +1,7 @@
 // PronoPulse-IA — Application PWA
-// - Aucune limitation du nombre de matchs par jour (tous les matchs autorisés sont affichés)
+// - Aucune limitation du nombre de matchs par jour (tous les matchs autorisés avec données complètes sont affichés)
 // - Analyse réelle basée sur /api/matches (UNIQUEMENT classement, forme 5 derniers matchs, H2H sur 5 matchs)
+// - Garde-fou anti-« aveuglette » : exclusion des matchs sans forme/classement/H2H exploitables
 // - Moteur multi-marchés basé sur le score de confiance (V1, V2, VN, NV, MT, +1.5, +2.5, BTTS Oui)
 // - Filtre strict : 10 D1, 5 D2, LDC, Europa, Conférence, Nations, CAN, Mondial, CdM Clubs, Coupes ANG/ITA/FRA/ESP
 // - 3 Combinés VIP sans doublon de match avec alternance des options
@@ -170,6 +171,17 @@ function estimateOddFromProb(prob, minOdd = 1.25, maxOdd = 3.6) {
   return Number(Math.max(minOdd, Math.min(maxOdd, 1 / (p * 0.93))).toFixed(2));
 }
 
+function hasRealMatchData(factors) {
+  if (!factors) return false;
+  if (factors.dataComplete === false) return false;
+  const hForm = normalizeForm(factors.form?.home || '');
+  const aForm = normalizeForm(factors.form?.away || '');
+  const hasForm = hForm.length >= 3 && aForm.length >= 3;
+  const hasStandings = Boolean(factors.standings?.homeRank && factors.standings?.awayRank);
+  const hasH2H = Number(factors.h2h?.total || 0) >= 1;
+  return hasForm && (hasStandings || hasH2H);
+}
+
 // Analyse minutieuse basée UNIQUEMENT sur :
 // 1) Classement (hRank, aRank)
 // 2) Forme des 5 derniers matchs (hForm, aForm)
@@ -308,12 +320,12 @@ function reevaluateLegForCombo(leg, usedFamilies, comboIndex) {
   const evalRes = evaluateBestMarket({
     home: leg.home,
     away: leg.away,
-    hRank: fac.standings?.homeRank ?? 8,
-    aRank: fac.standings?.awayRank ?? 10,
+    hRank: fac.standings?.homeRank ?? 12,
+    aRank: fac.standings?.awayRank ?? 12,
     hForm: fac.form?.home ?? '',
     aForm: fac.form?.away ?? '',
-    h2hHomeWins: fac.h2h?.homeWins ?? 2,
-    h2hAwayWins: fac.h2h?.awayWins ?? 1,
+    h2hHomeWins: fac.h2h?.homeWins ?? 0,
+    h2hAwayWins: fac.h2h?.awayWins ?? 0,
     h2hTotal: Math.min(5, Number(fac.h2h?.total ?? 0))
   });
 
@@ -404,53 +416,54 @@ async function syncFromServer() {
         return;
       }
 
-      const mapped = filteredFixtures.map((f, idx) => {
-        const home = f.teams?.home?.name || 'Équipe A';
-        const away = f.teams?.away?.name || 'Équipe B';
-        const league = f.league?.name || 'Championnat';
-        const country = f.league?.country || 'Monde';
-        const dt = f.fixture?.date ? new Date(f.fixture.date) : null;
-        const time = dt
-          ? dt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
-          : '--:--';
-        const ins = f.insight || {};
-        const fac = ins.factors || null;
+      const mapped = filteredFixtures
+        .filter((f) => hasRealMatchData(f.insight?.factors))
+        .map((f, idx) => {
+          const home = f.teams?.home?.name || 'Équipe A';
+          const away = f.teams?.away?.name || 'Équipe B';
+          const league = f.league?.name || 'Championnat';
+          const country = f.league?.country || 'Monde';
+          const dt = f.fixture?.date ? new Date(f.fixture.date) : null;
+          const time = dt
+            ? dt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+            : '--:--';
+          const ins = f.insight || {};
+          const fac = ins.factors || {};
 
-        const evalRes = evaluateBestMarket({
-          home,
-          away,
-          hRank: fac?.standings?.homeRank ?? 8,
-          aRank: fac?.standings?.awayRank ?? 10,
-          hForm: fac?.form?.home ?? '',
-          aForm: fac?.form?.away ?? '',
-          h2hHomeWins: fac?.h2h?.homeWins ?? 2,
-          h2hAwayWins: fac?.h2h?.awayWins ?? 1,
-          h2hTotal: Math.min(5, Number(fac?.h2h?.total ?? 0))
+          const evalRes = evaluateBestMarket({
+            home,
+            away,
+            hRank: fac?.standings?.homeRank ?? 12,
+            aRank: fac?.standings?.awayRank ?? 12,
+            hForm: fac?.form?.home ?? '',
+            aForm: fac?.form?.away ?? '',
+            h2hHomeWins: fac?.h2h?.homeWins ?? 0,
+            h2hAwayWins: fac?.h2h?.awayWins ?? 0,
+            h2hTotal: Math.min(5, Number(fac?.h2h?.total ?? 0))
+          });
+
+          const cleanFactors = {
+            dataComplete: true,
+            standings: fac.standings || null,
+            form: fac.form || null,
+            h2h: fac.h2h || null
+          };
+
+          return {
+            id: String(f.fixture?.id || `live-${idx}`),
+            country,
+            league,
+            time,
+            home,
+            away,
+            prediction: evalRes.prediction,
+            family: evalRes.family,
+            odd: Number(evalRes.odd),
+            confidence: Number(evalRes.confidence),
+            analysis: `Classement, forme (5 derniers matchs) et H2H • ${league}.`,
+            factors: cleanFactors
+          };
         });
-
-        const cleanFactors = fac
-          ? {
-              standings: fac.standings || null,
-              form: fac.form || null,
-              h2h: fac.h2h || null
-            }
-          : null;
-
-        return {
-          id: String(f.fixture?.id || `live-${idx}`),
-          country,
-          league,
-          time,
-          home,
-          away,
-          prediction: evalRes.prediction,
-          family: evalRes.family,
-          odd: Number(evalRes.odd),
-          confidence: Number(evalRes.confidence),
-          analysis: `Classement, forme (5 derniers matchs) et H2H • ${league}.`,
-          factors: cleanFactors
-        };
-      });
 
       const seen = new Set();
       const deduped = mapped.filter((item) => {
