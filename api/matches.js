@@ -24,8 +24,22 @@ function safeJsonFetch(url, apiKey) {
   return fetch(url, {
     headers: { 'x-apisports-key': apiKey }
   })
-    .then((r) => (r.ok ? r.json() : { response: [] }))
-    .catch(() => ({ response: [] }));
+    .then(async (r) => {
+      if (!r.ok) {
+        console.warn(`[api/matches] HTTP ${r.status} sur ${url}`);
+        return { response: [] };
+      }
+      const data = await r.json();
+      if (data?.errors && Object.keys(data.errors).length > 0) {
+        console.warn('[api/matches] API errors:', JSON.stringify(data.errors));
+        return { response: [] };
+      }
+      return data;
+    })
+    .catch((err) => {
+      console.warn('[api/matches] fetch error:', err?.message || err);
+      return { response: [] };
+    });
 }
 
 function buildAnalysisFromData({ fixture, homeStanding, awayStanding, homeLast5, awayLast5, h2hList, injuries }) {
@@ -99,6 +113,12 @@ function buildAnalysisFromData({ fixture, homeStanding, awayStanding, homeLast5,
       `${country} ${leagueName} ${round}`
     );
 
+  // Contrôle de complétude anti-« aveuglette »
+  const hasRealForm = hFormStr !== 'N/A' && aFormStr !== 'N/A' && hFormStr.length >= 3 && aFormStr.length >= 3;
+  const hasStandings = Boolean(hRank && aRank);
+  const hasH2H = h2hTotal >= 1;
+  const dataComplete = hasRealForm && (hasStandings || hasH2H);
+
   // Calcul déterministe de force & buts attendus
   const rankAdvantage =
     hRank && aRank ? clamp((aRank - hRank) / 20, -0.35, 0.35) : 0;
@@ -122,38 +142,40 @@ function buildAnalysisFromData({ fixture, homeStanding, awayStanding, homeLast5,
     : expectedGoalsHome + expectedGoalsAway;
 
   // Sélection du meilleur marché en fonction des indicateurs calculés
-  let market = 'Double chance 1X';
-  let confidence = 68;
-  let odd = 1.38;
+  let market = 'Données incomplètes';
+  let confidence = 0;
+  let odd = 0;
 
-  if (homeStrength >= 0.62) {
-    market = `Victoire de ${home.name}`;
-    confidence = Math.round(clamp(58 + homeStrength * 28, 66, 86));
-    odd = Number(clamp(1.28 + (1 - homeStrength) * 1.4, 1.25, 2.40).toFixed(2));
-  } else if (awayStrength >= 0.56) {
-    market = `Victoire de ${away.name}`;
-    confidence = Math.round(clamp(56 + awayStrength * 30, 64, 83));
-    odd = Number(clamp(1.35 + (1 - awayStrength) * 1.5, 1.30, 2.65).toFixed(2));
-  } else if (totalXG >= 2.75) {
-    market = 'Plus de 2.5 buts';
-    confidence = Math.round(clamp(55 + (totalXG - 2.0) * 15, 65, 84));
-    odd = Number(clamp(1.55 - (totalXG - 2.75) * 0.18, 1.35, 1.95).toFixed(2));
-  } else if (expectedGoalsHome >= 1.0 && expectedGoalsAway >= 1.0 && totalXG >= 2.2) {
-    market = 'Les deux équipes marquent (BTTS)';
-    confidence = Math.round(clamp(62 + Math.min(expectedGoalsHome, expectedGoalsAway) * 10, 65, 82));
-    odd = 1.62;
-  } else if (totalXG <= 2.15) {
-    market = 'Moins de 2.5 buts';
-    confidence = Math.round(clamp(64 + (2.5 - totalXG) * 14, 65, 82));
-    odd = 1.58;
-  } else if (homeStrength >= awayStrength) {
-    market = `Double chance 1X (${home.name} ou Nul)`;
-    confidence = Math.round(clamp(65 + (homeStrength + drawProb - 0.5) * 32, 68, 86));
-    odd = Number(clamp(1.25 + (1 - (homeStrength + drawProb)) * 1.1, 1.22, 1.55).toFixed(2));
-  } else {
-    market = `Double chance X2 (Nul ou ${away.name})`;
-    confidence = Math.round(clamp(64 + (awayStrength + drawProb - 0.5) * 30, 66, 84));
-    odd = Number(clamp(1.28 + (1 - (awayStrength + drawProb)) * 1.1, 1.25, 1.60).toFixed(2));
+  if (dataComplete) {
+    if (homeStrength >= 0.62) {
+      market = `Victoire de ${home.name}`;
+      confidence = Math.round(clamp(58 + homeStrength * 28, 66, 86));
+      odd = Number(clamp(1.28 + (1 - homeStrength) * 1.4, 1.25, 2.40).toFixed(2));
+    } else if (awayStrength >= 0.56) {
+      market = `Victoire de ${away.name}`;
+      confidence = Math.round(clamp(56 + awayStrength * 30, 64, 83));
+      odd = Number(clamp(1.35 + (1 - awayStrength) * 1.5, 1.30, 2.65).toFixed(2));
+    } else if (totalXG >= 2.75) {
+      market = 'Plus de 2.5 buts';
+      confidence = Math.round(clamp(55 + (totalXG - 2.0) * 15, 65, 84));
+      odd = Number(clamp(1.55 - (totalXG - 2.75) * 0.18, 1.35, 1.95).toFixed(2));
+    } else if (expectedGoalsHome >= 1.0 && expectedGoalsAway >= 1.0 && totalXG >= 2.2) {
+      market = 'Les deux équipes marquent (BTTS)';
+      confidence = Math.round(clamp(62 + Math.min(expectedGoalsHome, expectedGoalsAway) * 10, 65, 82));
+      odd = 1.62;
+    } else if (totalXG <= 2.15) {
+      market = 'Moins de 2.5 buts';
+      confidence = Math.round(clamp(64 + (2.5 - totalXG) * 14, 65, 82));
+      odd = 1.58;
+    } else if (homeStrength >= awayStrength) {
+      market = `Double chance 1X (${home.name} ou Nul)`;
+      confidence = Math.round(clamp(65 + (homeStrength + drawProb - 0.5) * 32, 68, 86));
+      odd = Number(clamp(1.25 + (1 - (homeStrength + drawProb)) * 1.1, 1.22, 1.55).toFixed(2));
+    } else {
+      market = `Double chance X2 (Nul ou ${away.name})`;
+      confidence = Math.round(clamp(64 + (awayStrength + drawProb - 0.5) * 30, 66, 84));
+      odd = Number(clamp(1.28 + (1 - (awayStrength + drawProb)) * 1.1, 1.25, 1.60).toFixed(2));
+    }
   }
 
   const parts = [];
@@ -165,11 +187,13 @@ function buildAnalysisFromData({ fixture, homeStanding, awayStanding, homeLast5,
   if (isInternational) parts.push('Contexte: Rencontre internationale / enjeu élevé');
 
   return {
+    dataComplete,
     prediction: market,
     odd,
     confidence,
     analysis: parts.join(' • '),
     factors: {
+      dataComplete,
       standings: hRank && aRank ? { homeRank: hRank, awayRank: aRank, homePoints: hPoints, awayPoints: aPoints } : null,
       form: { home: hFormStr, away: aFormStr },
       h2h: h2hTotal > 0 ? { total: h2hTotal, homeWins: h2hHomeWins, draws: h2hDraws, awayWins: h2hAwayWins, avgGoals: Number(h2hAvgGoals.toFixed(2)) } : null,
@@ -189,6 +213,7 @@ export default async function handler(req, res) {
   const today = req.query.date || new Date().toISOString().split('T')[0];
 
   if (!apiKey) {
+    console.error('[api/matches] FOOTBALL_API_KEY manquante');
     return res.status(200).json({
       source: 'demo',
       date: today,
@@ -220,8 +245,6 @@ export default async function handler(req, res) {
     };
 
     // 3. Enrichissement approfondi (classement, forme 5 derniers, H2H, blessures)
-    // On enrichit jusqu'à 25 rencontres avec appels détaillés (respect du rate-limit API-Sports)
-    // et on analyse toutes les autres rencontres disponibles ce jour-là sans supprimer aucun match.
     const DEEP_ANALYSIS_LIMIT = 25;
     const analyzed = [];
 
@@ -276,14 +299,26 @@ export default async function handler(req, res) {
       });
     }
 
+    const completeCount = analyzed.filter((x) => x.insight?.dataComplete).length;
+    console.info('[api/matches]', {
+      date: today,
+      total: analyzed.length,
+      deepAnalyzed: Math.min(analyzed.length, DEEP_ANALYSIS_LIMIT),
+      completeCount,
+      incompleteCount: analyzed.length - completeCount
+    });
+
     return res.status(200).json({
       source: 'api-sports',
       date: today,
       total: analyzed.length,
       deepAnalyzed: Math.min(analyzed.length, DEEP_ANALYSIS_LIMIT),
+      completeCount,
+      incompleteCount: analyzed.length - completeCount,
       fixtures: analyzed
     });
   } catch (err) {
+    console.error('[api/matches] erreur:', err);
     return res.status(500).json({
       source: 'error',
       message: 'Erreur lors de la synchronisation et analyse des matchs.',
