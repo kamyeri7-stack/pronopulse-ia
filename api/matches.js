@@ -1,8 +1,108 @@
 // Vercel Serverless Function: /api/matches
 // Configurez la variable d'environnement FOOTBALL_API_KEY sur Vercel (API-Sports / API-Football)
-// Analyse complète : Classements, forme (5 derniers matchs), H2H, blessures et contexte international.
+// Analyse complète : Classements, forme (5 derniers matchs), H2H.
+// Optimisations : filtrage whitelist avant enrichissement + file d'attente anti-rateLimit.
 
 const API_BASE = 'https://v3.football.api-sports.io';
+
+const BLOCKED_KEYWORDS = [
+  'trinidad', 'tobago', 'trinite', 'reserve', 'reserves', 'u23', 'u21', 'u19', 'u18', 'u20', 'u22',
+  'women', 'feminin', 'feminine', 'futsal', 'beach', 'amateur', 'friendly', 'amical'
+];
+
+const ALLOWED_COMPETITIONS_STRICT = [
+  // 10 meilleures 1res divisions
+  { countries: ['england'], leagues: ['premier league'] },
+  { countries: ['spain'], leagues: ['la liga', 'laliga'] },
+  { countries: ['italy'], leagues: ['serie a'] },
+  { countries: ['germany'], leagues: ['bundesliga'] },
+  { countries: ['france'], leagues: ['ligue 1'] },
+  { countries: ['portugal'], leagues: ['primeira liga', 'liga portugal'] },
+  { countries: ['netherlands'], leagues: ['eredivisie'] },
+  { countries: ['turkey'], leagues: ['super lig', 'süper lig'] },
+  { countries: ['belgium'], leagues: ['jupiler pro league', 'pro league'] },
+  { countries: ['scotland'], leagues: ['premiership', 'scottish premiership'] },
+
+  // 5 meilleures 2es divisions
+  { countries: ['england'], leagues: ['championship', 'efl championship'] },
+  { countries: ['spain'], leagues: ['laliga 2', 'segunda division'] },
+  { countries: ['italy'], leagues: ['serie b'] },
+  { countries: ['germany'], leagues: ['2. bundesliga', 'bundesliga 2'] },
+  { countries: ['france'], leagues: ['ligue 2'] },
+
+  // Compétitions continentales & internationales
+  { countries: ['world', 'europe', 'international'], leagues: ['uefa champions league', 'champions league'] },
+  { countries: ['world', 'europe', 'international'], leagues: ['uefa europa league', 'europa league'] },
+  { countries: ['world', 'europe', 'international'], leagues: ['uefa europa conference league', 'conference league'] },
+  { countries: ['world', 'europe', 'international'], leagues: ['uefa nations league', 'nations league', 'ligue des nations'] },
+  { countries: ['world', 'africa', 'international'], leagues: ['africa cup of nations', 'afcon', "coupe d'afrique des nations"] },
+  { countries: ['world', 'international'], leagues: ['world cup', 'fifa world cup', 'coupe du monde'] },
+  { countries: ['world', 'international'], leagues: ['club world cup', 'fifa club world cup', 'coupe du monde des clubs'] },
+
+  // Coupes nationales : Angleterre, Italie, France, Espagne
+  { countries: ['england'], leagues: ['fa cup', "coupe d'angleterre"] },
+  { countries: ['italy'], leagues: ['coppa italia', "coupe d'italie"] },
+  { countries: ['france'], leagues: ['coupe de france'] },
+  { countries: ['spain'], leagues: ['copa del rey', "coupe d'espagne"] }
+];
+
+function normalizeText(str = '') {
+  return String(str)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+function isAllowedCompetition(league = '', country = '') {
+  const normLeague = normalizeText(league);
+  const normCountry = normalizeText(country);
+  const hay = `${normCountry} ${normLeague}`.trim();
+  if (!normLeague) return false;
+
+  if (BLOCKED_KEYWORDS.some((kw) => hay.includes(normalizeText(kw)))) {
+    return false;
+  }
+
+  return ALLOWED_COMPETITIONS_STRICT.some((rule) => {
+    const countryMatch = rule.countries.some((c) => normCountry === normalizeText(c));
+    if (!countryMatch) return false;
+    return rule.leagues.some((l) => {
+      const target = normalizeText(l);
+      return normLeague === target || normLeague.startsWith(`${target} `);
+    });
+  });
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// File d'attente légère avec concurrence bornée pour éviter les rafales 429 / rateLimit
+function createRequestQueue({ concurrency = 3, delayBetweenMs = 280 } = {}) {
+  let active = 0;
+  const queue = [];
+
+  const next = () => {
+    if (active >= concurrency || queue.length === 0) return;
+    const { fn, resolve, reject } = queue.shift();
+    active++;
+    Promise.resolve()
+      .then(fn)
+      .then(resolve, reject)
+      .finally(async () => {
+        active--;
+        if (delayBetweenMs > 0) await sleep(delayBetweenMs);
+        next();
+      });
+  };
+
+  return (fn) =>
+    new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      next();
+    });
+}
 
 function formToScore(formStr = '') {
   if (!formStr) return 0.5;
@@ -20,26 +120,50 @@ function clamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
 }
 
-function safeJsonFetch(url, apiKey) {
-  return fetch(url, {
-    headers: { 'x-apisports-key': apiKey }
-  })
-    .then(async (r) => {
-      if (!r.ok) {
-        console.warn(`[api/matches] HTTP ${r.status} sur ${url}`);
-        return { response: [] };
+async function fetchApiSportsQueued(url, apiKey, enqueue, retries = 2) {
+  return enqueue(async () => {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const r = await fetch(url, {
+          headers: { 'x-apisports-key': apiKey }
+        });
+
+        if (r.status === 429) {
+          await sleep(900 * (attempt + 1));
+          continue;
+        }
+
+        if (!r.ok) {
+          console.warn(`[api/matches] HTTP ${r.status} sur ${url}`);
+          return { response: [], rateLimited: false };
+        }
+
+        const data = await r.json();
+        const errors = data?.errors && typeof data.errors === 'object' ? data.errors : null;
+
+        if (errors && Object.keys(errors).length > 0) {
+          if (errors.rateLimit || errors.requests) {
+            await sleep(900 * (attempt + 1));
+            continue;
+          }
+          console.warn('[api/matches] API errors:', JSON.stringify(errors));
+          return { response: [], rateLimited: false };
+        }
+
+        return {
+          response: Array.isArray(data?.response) ? data.response : [],
+          rateLimited: false
+        };
+      } catch (err) {
+        console.warn('[api/matches] fetch error:', err?.message || err);
+        if (attempt === retries) return { response: [], rateLimited: false };
+        await sleep(400);
       }
-      const data = await r.json();
-      if (data?.errors && Object.keys(data.errors).length > 0) {
-        console.warn('[api/matches] API errors:', JSON.stringify(data.errors));
-        return { response: [] };
-      }
-      return data;
-    })
-    .catch((err) => {
-      console.warn('[api/matches] fetch error:', err?.message || err);
-      return { response: [] };
-    });
+    }
+
+    console.warn('[api/matches] rateLimit persistant après retries:', url);
+    return { response: [], rateLimited: true };
+  });
 }
 
 function buildAnalysisFromData({ fixture, homeStanding, awayStanding, homeLast5, awayLast5, h2hList, injuries }) {
@@ -222,88 +346,115 @@ export default async function handler(req, res) {
     });
   }
 
-  try {
-    // 1. Récupération de TOUS les matchs du jour (sans limitation artificielle)
-    const fixturesJson = await safeJsonFetch(`${API_BASE}/fixtures?date=${today}`, apiKey);
-    const rawFixtures = Array.isArray(fixturesJson.response) ? fixturesJson.response : [];
+  const enqueue = createRequestQueue({ concurrency: 3, delayBetweenMs: 280 });
 
-    // 2. Cache en mémoire des classements par ligue/saison pour éviter les appels redondants
+  try {
+    // 1. Récupération des matchs du jour
+    const fixturesRes = await fetchApiSportsQueued(`${API_BASE}/fixtures?date=${today}`, apiKey, enqueue);
+    const rawFixtures = Array.isArray(fixturesRes.response) ? fixturesRes.response : [];
+
+    // 2. Filtrage whitelist AVANT enrichissement (économie massive de requêtes & rateLimit)
+    const allowedFixtures = rawFixtures.filter((f) =>
+      isAllowedCompetition(f.league?.name || '', f.league?.country || '')
+    );
+
+    if (!allowedFixtures.length) {
+      console.info('[api/matches]', {
+        date: today,
+        total: rawFixtures.length,
+        filteredTotal: 0,
+        completeCount: 0,
+        incompleteCount: 0
+      });
+      return res.status(200).json({
+        source: 'api-sports',
+        date: today,
+        total: rawFixtures.length,
+        filteredTotal: 0,
+        deepAnalyzed: 0,
+        completeCount: 0,
+        incompleteCount: 0,
+        fixtures: []
+      });
+    }
+
+    // 3. Cache en mémoire des classements par ligue/saison (uniquement pour les ligues retenues)
     const standingsCache = new Map();
     const getStanding = async (leagueId, season, teamId) => {
       if (!leagueId || !season) return null;
       const cacheKey = `${leagueId}-${season}`;
       if (!standingsCache.has(cacheKey)) {
-        const sJson = await safeJsonFetch(`${API_BASE}/standings?league=${leagueId}&season=${season}`, apiKey);
-        const rows = sJson?.response?.[0]?.league?.standings?.[0] || [];
+        const sRes = await fetchApiSportsQueued(
+          `${API_BASE}/standings?league=${leagueId}&season=${season}`,
+          apiKey,
+          enqueue
+        );
+        const rows = sRes?.response?.[0]?.league?.standings?.[0] || [];
         const map = new Map();
         for (const r of rows) {
           if (r?.team?.id) map.set(r.team.id, r);
         }
-        standingsCache.set(cacheKey, map);
+        standingsCache.set(cacheKey, { map, rateLimited: Boolean(sRes?.rateLimited) });
       }
-      return standingsCache.get(cacheKey).get(teamId) || null;
+      const entry = standingsCache.get(cacheKey);
+      return entry?.map?.get(teamId) || null;
     };
 
-    // 3. Enrichissement approfondi (classement, forme 5 derniers, H2H, blessures)
+    // 4. Enrichissement via file d'attente bornée (max 25 matchs whitelistés pour respecter le timeout Vercel)
     const DEEP_ANALYSIS_LIMIT = 25;
-    const analyzed = [];
+    const targets = allowedFixtures.slice(0, DEEP_ANALYSIS_LIMIT);
 
-    for (let i = 0; i < rawFixtures.length; i++) {
-      const f = rawFixtures[i];
-      const leagueId = f.league?.id;
-      const season = f.league?.season;
-      const homeId = f.teams?.home?.id;
-      const awayId = f.teams?.away?.id;
-      const fixtureId = f.fixture?.id;
+    const analyzed = await Promise.all(
+      targets.map(async (f) => {
+        const leagueId = f.league?.id;
+        const season = f.league?.season;
+        const homeId = f.teams?.home?.id;
+        const awayId = f.teams?.away?.id;
+        const fixtureId = f.fixture?.id;
 
-      let homeStanding = null;
-      let awayStanding = null;
-      let homeLast5 = [];
-      let awayLast5 = [];
-      let h2hList = [];
-      let injuries = [];
-
-      if (i < DEEP_ANALYSIS_LIMIT && homeId && awayId) {
-        const [hs, as, hl5, al5, h2h, inj] = await Promise.all([
+        const [homeStanding, awayStanding, hl5Res, al5Res, h2hRes, injRes] = await Promise.all([
           getStanding(leagueId, season, homeId),
           getStanding(leagueId, season, awayId),
-          safeJsonFetch(`${API_BASE}/fixtures?team=${homeId}&last=5`, apiKey).then((d) => d.response || []),
-          safeJsonFetch(`${API_BASE}/fixtures?team=${awayId}&last=5`, apiKey).then((d) => d.response || []),
-          safeJsonFetch(`${API_BASE}/fixtures/headtohead?h2h=${homeId}-${awayId}&last=5`, apiKey).then((d) => d.response || []),
-          fixtureId ? safeJsonFetch(`${API_BASE}/injuries?fixture=${fixtureId}`, apiKey).then((d) => d.response || []) : Promise.resolve([])
+          homeId
+            ? fetchApiSportsQueued(`${API_BASE}/fixtures?team=${homeId}&last=5`, apiKey, enqueue)
+            : Promise.resolve({ response: [] }),
+          awayId
+            ? fetchApiSportsQueued(`${API_BASE}/fixtures?team=${awayId}&last=5`, apiKey, enqueue)
+            : Promise.resolve({ response: [] }),
+          homeId && awayId
+            ? fetchApiSportsQueued(`${API_BASE}/fixtures/headtohead?h2h=${homeId}-${awayId}&last=5`, apiKey, enqueue)
+            : Promise.resolve({ response: [] }),
+          fixtureId
+            ? fetchApiSportsQueued(`${API_BASE}/injuries?fixture=${fixtureId}`, apiKey, enqueue)
+            : Promise.resolve({ response: [] })
         ]);
-        homeStanding = hs;
-        awayStanding = as;
-        homeLast5 = hl5;
-        awayLast5 = al5;
-        h2hList = h2h;
-        injuries = inj;
-      }
 
-      const insight = buildAnalysisFromData({
-        fixture: f,
-        homeStanding,
-        awayStanding,
-        homeLast5,
-        awayLast5,
-        h2hList,
-        injuries
-      });
+        const insight = buildAnalysisFromData({
+          fixture: f,
+          homeStanding,
+          awayStanding,
+          homeLast5: hl5Res.response || [],
+          awayLast5: al5Res.response || [],
+          h2hList: h2hRes.response || [],
+          injuries: injRes.response || []
+        });
 
-      analyzed.push({
-        fixture: f.fixture,
-        league: f.league,
-        teams: f.teams,
-        goals: f.goals,
-        insight
-      });
-    }
+        return {
+          fixture: f.fixture,
+          league: f.league,
+          teams: f.teams,
+          goals: f.goals,
+          insight
+        };
+      })
+    );
 
     const completeCount = analyzed.filter((x) => x.insight?.dataComplete).length;
     console.info('[api/matches]', {
       date: today,
-      total: analyzed.length,
-      deepAnalyzed: Math.min(analyzed.length, DEEP_ANALYSIS_LIMIT),
+      total: rawFixtures.length,
+      filteredTotal: allowedFixtures.length,
+      deepAnalyzed: analyzed.length,
       completeCount,
       incompleteCount: analyzed.length - completeCount
     });
@@ -311,8 +462,9 @@ export default async function handler(req, res) {
     return res.status(200).json({
       source: 'api-sports',
       date: today,
-      total: analyzed.length,
-      deepAnalyzed: Math.min(analyzed.length, DEEP_ANALYSIS_LIMIT),
+      total: rawFixtures.length,
+      filteredTotal: allowedFixtures.length,
+      deepAnalyzed: analyzed.length,
       completeCount,
       incompleteCount: analyzed.length - completeCount,
       fixtures: analyzed
