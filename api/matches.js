@@ -11,7 +11,7 @@ const BLOCKED_KEYWORDS = [
 ];
 
 const ALLOWED_COMPETITIONS_STRICT = [
-  // 10 meilleures 1res divisions
+  // 13 meilleures 1res divisions
   { countries: ['england'], leagues: ['premier league'] },
   { countries: ['spain'], leagues: ['la liga', 'laliga'] },
   { countries: ['italy'], leagues: ['serie a'] },
@@ -22,9 +22,12 @@ const ALLOWED_COMPETITIONS_STRICT = [
   { countries: ['turkey'], leagues: ['super lig', 'süper lig'] },
   { countries: ['belgium'], leagues: ['jupiler pro league', 'pro league'] },
   { countries: ['scotland'], leagues: ['premiership', 'scottish premiership'] },
-
+  { countries: ['saudi arabia'], leagues: ['saudi pro league']  },
+  { countries: ['israel'], leagues: ['leumit league']  },
+  { countries: ['australia'], leagues: ['a-league']  },
+  
   // 5 meilleures 2es divisions
-  { countries: ['england'], leagues: ['championship', 'efl championship'] },
+  { countries: ['england'], leagues: ['championship', 'efl championship', 'league one', 'league two'] },
   { countries: ['spain'], leagues: ['laliga 2', 'segunda division'] },
   { countries: ['italy'], leagues: ['serie b'] },
   { countries: ['germany'], leagues: ['2. bundesliga', 'bundesliga 2'] },
