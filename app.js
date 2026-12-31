@@ -41,9 +41,10 @@ const ALLOWED_COMPETITIONS_STRICT = [
   { countries: ['turkey'], leagues: ['super lig', 'süper lig'] },
   { countries: ['belgium'], leagues: ['jupiler pro league', 'pro league'] },
   { countries: ['scotland'], leagues: ['premiership', 'scottish premiership'] },
-  { countries: ['saudi arabia'], leagues: ['saudi pro league']  },
+  { countries: ['saudi arabia'], leagues: ['saudi professional league']  },
   { countries: ['israel'], leagues: ['leumit league']  },
   { countries: ['australia'], leagues: ['a-league']  },
+  { countries: ['wales'], leagues: ['cymru premier']  },
   
   // 5 meilleures 2es divisions
   { countries: ['england'], leagues: ['championship', 'efl championship', 'league one', 'league two'] },
