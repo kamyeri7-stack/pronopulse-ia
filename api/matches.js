@@ -25,6 +25,7 @@ const ALLOWED_COMPETITIONS_STRICT = [
   { countries: ['saudi arabia'], leagues: ['saudi pro league']  },
   { countries: ['israel'], leagues: ['leumit league']  },
   { countries: ['australia'], leagues: ['a-league']  },
+  { countries: ['wales'], leagues: ['cymru premier']  },
   
   // 5 meilleures 2es divisions
   { countries: ['england'], leagues: ['championship', 'efl championship', 'league one', 'league two'] },
