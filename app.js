@@ -3,12 +3,11 @@
 // - Analyse réelle basée sur /api/matches (UNIQUEMENT classement, forme 5 derniers matchs, H2H sur 5 matchs)
 // - Garde-fou anti-« aveuglette » : exclusion des matchs sans forme/classement/H2H exploitables
 // - Moteur multi-marchés basé sur le score de confiance (V1, V2, VN, NV, MT, +1.5, +2.5, BTTS Oui)
-// - Filtre strict : 10 D1, 5 D2, LDC, Europa, Conférence, Nations, CAN, Mondial, CdM Clubs, Coupes ANG/ITA/FRA/ESP
+// - Filtre strict : 13 D1, 5 D2, LDC, Europa, Conférence, Nations, CAN, Mondial, CdM Clubs, Coupes ANG/ITA/FRA/ESP
 // - 3 Combinés VIP sans doublon de match avec alternance des options
 // - Abonnement VIP via code d'activation + passerelle WhatsApp Admin + panel admin
 
 const PLANS = [
-  { id: 'JOUR', label: 'JOUR', price: '2 000 FCFA', usd: '3 USD', days: 1 },
   { id: 'SEMAINE', label: 'SEMAINE', price: '6 000 FCFA', usd: '10 USD', days: 7 },
   { id: 'MOIS', label: 'MOIS', price: '18 000 FCFA', usd: '30 USD', days: 30 },
   { id: 'ANNEE', label: 'ANNÉE', price: '36 000 FCFA', usd: '60 USD', days: 365 }
@@ -31,7 +30,7 @@ const BLOCKED_KEYWORDS = [
 // Liste blanche stricte (pays + nom exact ou mot-clé exact de la ligue).
 // TOUT championnat absent de cette liste est automatiquement éliminé.
 const ALLOWED_COMPETITIONS_STRICT = [
-  // 10 meilleures 1res divisions
+  // 13 meilleures 1res divisions
   { countries: ['england'], leagues: ['premier league'] },
   { countries: ['spain'], leagues: ['la liga', 'laliga'] },
   { countries: ['italy'], leagues: ['serie a'] },
@@ -42,9 +41,12 @@ const ALLOWED_COMPETITIONS_STRICT = [
   { countries: ['turkey'], leagues: ['super lig', 'süper lig'] },
   { countries: ['belgium'], leagues: ['jupiler pro league', 'pro league'] },
   { countries: ['scotland'], leagues: ['premiership', 'scottish premiership'] },
-
+  { countries: ['saudi arabia'], leagues: ['saudi pro league']  },
+  { countries: ['israel'], leagues: ['leumit league']  },
+  { countries: ['australia'], leagues: ['a-league']  },
+  
   // 5 meilleures 2es divisions
-  { countries: ['england'], leagues: ['championship', 'efl championship'] },
+  { countries: ['england'], leagues: ['championship', 'efl championship', 'league one', 'league two'] },
   { countries: ['spain'], leagues: ['laliga 2', 'segunda division'] },
   { countries: ['italy'], leagues: ['serie b'] },
   { countries: ['germany'], leagues: ['2. bundesliga', 'bundesliga 2'] },
