@@ -9,9 +9,9 @@
 // - Abonnement VIP via code d'activation + passerelle WhatsApp Admin + panel admin
 
 const PLANS = [
-  { id: 'SEMAINE', label: 'SEMAINE', price: '6 000 FCFA', usd: '10 USD', days: 7 },
-  { id: 'MOIS', label: 'MOIS', price: '18 000 FCFA', usd: '30 USD', days: 30 },
-  { id: 'ANNEE', label: 'ANNÉE', price: '36 000 FCFA', usd: '60 USD', days: 365 }
+  { id: 'SEMAINE', label: 'SEMAINE', price: '3 200 FCFA', usd: '5 USD', days: 7 },
+  { id: 'MOIS', label: 'MOIS', price: '6 500 FCFA', usd: '10 USD', days: 30 },
+  { id: 'ANNEE', label: 'ANNÉE', price: '19 500 FCFA', usd: '30 USD', days: 365 }
 ];
 
 const ADMIN_EMAIL = 'olloblaise@gmail.com';
