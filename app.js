@@ -2,8 +2,9 @@
 // - Aucune limitation du nombre de matchs par jour (tous les matchs autorisés avec données complètes sont affichés)
 // - Analyse réelle basée sur /api/matches (UNIQUEMENT classement, forme 5 derniers matchs, H2H sur 5 matchs)
 // - Garde-fou anti-« aveuglette » : exclusion des matchs sans forme/classement/H2H exploitables
+// - Verrouillage journalier localStorage : 0 requête API inutile tant que les pronostics du jour sont déjà disponibles
 // - Moteur multi-marchés basé sur le score de confiance (V1, V2, VN, NV, MT, +1.5, +2.5, BTTS Oui)
-// - Filtre strict : 13 D1, 5 D2, LDC, Europa, Conférence, Nations, CAN, Mondial, CdM Clubs, Coupes ANG/ITA/FRA/ESP
+// - Filtre strict : 10 D1, 5 D2, LDC, Europa, Conférence, Nations, CAN, Mondial, CdM Clubs, Coupes ANG/ITA/FRA/ESP
 // - 3 Combinés VIP sans doublon de match avec alternance des options
 // - Abonnement VIP via code d'activation + passerelle WhatsApp Admin + panel admin
 
@@ -14,13 +15,13 @@ const PLANS = [
 ];
 
 const ADMIN_EMAIL = 'olloblaise@gmail.com';
-const ADMIN_PASS = 'PP-Admin@2026';
+const ADMIN_PASS = 'Sib@2026';
 const ACTIVATION_SECRET = 'PP-PULSE-2026-ADMIN';
 const ADMIN_WHATSAPP = '2250708542826'; // +2250708542826
 
 const STORAGE_USERS = 'pp_users_v2';
 const STORAGE_SESSION = 'pp_session_v2';
-const NO_PICKS_MESSAGE = "pas de pronostique disponible aujourd'hui";
+const NO_PICKS_MESSAGE = "Pas de pronostique disponible aujourd'hui";
 
 const BLOCKED_KEYWORDS = [
   'trinidad', 'tobago', 'trinite', 'reserve', 'reserves', 'u23', 'u21', 'u19', 'u18',
@@ -75,6 +76,46 @@ let state = {
   picks: [],
   source: 'api-sports'
 };
+
+function getLocalDateKey(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function loadLockedDayPicks(dateKey) {
+  try {
+    const raw = localStorage.getItem(`${STORAGE_DAILY_PICKS}_${dateKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.dateKey !== dateKey || !Array.isArray(parsed.picks) || parsed.picks.length === 0) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveLockedDayPicks(dateKey, payload) {
+  try {
+    localStorage.setItem(`${STORAGE_DAILY_PICKS}_${dateKey}`, JSON.stringify({
+      dateKey,
+      savedAt: Date.now(),
+      ...payload
+    }));
+  } catch {}
+}
+
+function purgeOldDailyPicks(currentKey) {
+  try {
+    const prefix = `${STORAGE_DAILY_PICKS}_`;
+    Object.keys(localStorage)
+      .filter((k) => k.startsWith(prefix) && k !== `${prefix}${currentKey}`)
+      .forEach((k) => localStorage.removeItem(k));
+  } catch {}
+}
 
 function normalizeText(str = '') {
   return String(str)
@@ -400,11 +441,28 @@ function buildUniqueCombos(picks) {
   return combos;
 }
 
-async function syncFromServer() {
+async function syncFromServer(options = {}) {
+  const force = Boolean(options && options.force);
   const btn = document.getElementById('btn-sync');
+  const today = getLocalDateKey();
+  purgeOldDailyPicks(today);
+
+  if (!force) {
+    const locked = loadLockedDayPicks(today);
+    if (locked) {
+      state.picks = locked.picks;
+      state.combos = Array.isArray(locked.combos) && locked.combos.length
+        ? locked.combos
+        : buildUniqueCombos(locked.picks);
+      state.freePick = locked.freePick || state.picks.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || state.picks[0] || null;
+      state.source = 'locked-cache';
+      renderAll();
+      return;
+    }
+  }
+
   if (btn) btn.textContent = 'Analyse...';
   try {
-    const today = new Date().toISOString().split('T')[0];
     const res = await fetch(`/api/matches?date=${today}`);
     const data = await res.json();
 
@@ -482,10 +540,18 @@ async function syncFromServer() {
         return;
       }
 
-      state.picks = deduped;
-      state.combos = buildUniqueCombos(deduped);
-      state.freePick = state.picks.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || state.picks[0] || null;
+      const combos = buildUniqueCombos(deduped);
+      const freePick = state.picks.find((p) => p.odd >= 1.25 && p.odd <= 2.0) || deduped[0] || null;
+
+      state.combos = combos;
+      state.freePick = freePick;
       state.source = 'api-sports';
+
+      saveLockedDayPicks(today, {
+        picks: state.picks,
+        combos: state.combos,
+        freePick: state.freePick
+      });
     } else {
       clearNoPicksState();
       state.source = 'empty';
@@ -762,7 +828,7 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.addEventListener('click', () => selectTab(btn.dataset.tab));
   });
 
-  document.getElementById('btn-sync').addEventListener('click', syncFromServer);
+  document.getElementById('btn-sync').addEventListener('click', () => syncFromServer({ force: false }));
 
   document.getElementById('btn-open-auth').addEventListener('click', () => {
     if (getSession()) {
