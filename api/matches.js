@@ -1,7 +1,8 @@
 // Vercel Serverless Function: /api/matches
 // Configurez la variable d'environnement FOOTBALL_API_KEY sur Vercel (API-Sports / API-Football)
+// Optionnel (recommandé pour persistance multi-instances) : UPSTASH_REDIS_REST_URL et UPSTASH_REDIS_REST_TOKEN
 // Analyse complète : Classements, forme (5 derniers matchs), H2H.
-// Optimisations : filtrage whitelist avant enrichissement + file d'attente anti-rateLimit.
+// Optimisations : filtrage whitelist avant enrichissement + file d'attente anti-rateLimit + verrou journalier (Mémoire + Upstash Redis).
 
 const API_BASE = 'https://v3.football.api-sports.io';
 
@@ -11,7 +12,7 @@ const BLOCKED_KEYWORDS = [
 ];
 
 const ALLOWED_COMPETITIONS_STRICT = [
-  // 13 meilleures 1res divisions
+  // 10 meilleures 1res divisions
   { countries: ['england'], leagues: ['premier league'] },
   { countries: ['spain'], leagues: ['la liga', 'laliga'] },
   { countries: ['italy'], leagues: ['serie a'] },
@@ -22,13 +23,9 @@ const ALLOWED_COMPETITIONS_STRICT = [
   { countries: ['turkey'], leagues: ['super lig', 'süper lig'] },
   { countries: ['belgium'], leagues: ['jupiler pro league', 'pro league'] },
   { countries: ['scotland'], leagues: ['premiership', 'scottish premiership'] },
-  { countries: ['saudi arabia'], leagues: ['saudi pro league']  },
-  { countries: ['israel'], leagues: ['leumit league']  },
-  { countries: ['australia'], leagues: ['a-league']  },
-  { countries: ['wales'], leagues: ['cymru premier']  },
-  
+
   // 5 meilleures 2es divisions
-  { countries: ['england'], leagues: ['championship', 'efl championship', 'league one', 'league two'] },
+  { countries: ['england'], leagues: ['championship', 'efl championship'] },
   { countries: ['spain'], leagues: ['laliga 2', 'segunda division'] },
   { countries: ['italy'], leagues: ['serie b'] },
   { countries: ['germany'], leagues: ['2. bundesliga', 'bundesliga 2'] },
@@ -49,6 +46,59 @@ const ALLOWED_COMPETITIONS_STRICT = [
   { countries: ['france'], leagues: ['coupe de france'] },
   { countries: ['spain'], leagues: ['copa del rey', "coupe d'espagne"] }
 ];
+
+const DAILY_SERVER_CACHE = new Map(); // clé: YYYY-MM-DD -> { fixtures, meta, lockedAt }
+const DAILY_LOCK_TTL_SECONDS = 60 * 60 * 36; // 36h pour couvrir les fuseaux horaires
+
+function getDailyRedisKey(dayKey) {
+  return `pronopulse:daily_picks:${dayKey}`;
+}
+
+async function redisGetDailyLock(dayKey) {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return null;
+
+  try {
+    const key = encodeURIComponent(getDailyRedisKey(dayKey));
+    const r = await fetch(`${url}/get/${key}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!r.ok) return null;
+    const data = await r.json();
+    if (!data?.result) return null;
+    return JSON.parse(data.result);
+  } catch (err) {
+    console.warn('[api/matches] redis get error:', err?.message || err);
+    return null;
+  }
+}
+
+async function redisSetDailyLock(dayKey, payload) {
+  const url = process.env.KV_REST_API_URL;
+  const token = process.env.KV_REST_API_TOKEN;
+  if (!url || !token) return false;
+
+  try {
+    const key = encodeURIComponent(getDailyRedisKey(dayKey));
+    const value = encodeURIComponent(JSON.stringify(payload));
+    const r = await fetch(`${url}/set/${key}/${value}?EX=${DAILY_LOCK_TTL_SECONDS}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    return r.ok;
+  } catch (err) {
+    console.warn('[api/matches] redis set error:', err?.message || err);
+    return false;
+  }
+}
+
+function getDayKey(dateParam) {
+  if (typeof dateParam === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+    return dateParam;
+  }
+  return new Date().toISOString().split('T')[0];
+}
 
 function normalizeText(str = '') {
   return String(str)
@@ -230,7 +280,7 @@ function buildAnalysisFromData({ fixture, homeStanding, awayStanding, homeLast5,
   }
   const h2hAvgGoals = h2hTotal > 0 ? h2hGoals / h2hTotal : null;
 
-  // 4. Blessures / absences
+  // 4. Blessures / absences (désactivé côté fetch pour économiser le quota)
   const injList = Array.isArray(injuries) ? injuries : [];
   const hInjuries = injList.filter((i) => i.team?.id === home.id).map((i) => i.player?.name).filter(Boolean);
   const aInjuries = injList.filter((i) => i.team?.id === away.id).map((i) => i.player?.name).filter(Boolean);
@@ -338,7 +388,7 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
 
   const apiKey = process.env.FOOTBALL_API_KEY;
-  const today = req.query.date || new Date().toISOString().split('T')[0];
+  const today = getDayKey(req.query.date);
 
   if (!apiKey) {
     console.error('[api/matches] FOOTBALL_API_KEY manquante');
@@ -347,6 +397,35 @@ export default async function handler(req, res) {
       date: today,
       message: "FOOTBALL_API_KEY non configurée sur Vercel. Données synchronisées en mode démonstration.",
       fixtures: []
+    });
+  }
+
+  // 1. Verrou journalier en mémoire
+  const cachedDay = DAILY_SERVER_CACHE.get(today);
+  if (cachedDay && Array.isArray(cachedDay.fixtures) && cachedDay.fixtures.length > 0) {
+    res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+    return res.status(200).json({
+      source: 'api-sports-locked',
+      locked: true,
+      lockedAt: cachedDay.lockedAt,
+      date: today,
+      ...cachedDay.meta,
+      fixtures: cachedDay.fixtures
+    });
+  }
+
+  // 2. Verrou journalier persistant (Upstash Redis)
+  const redisLockedDay = await redisGetDailyLock(today);
+  if (redisLockedDay && Array.isArray(redisLockedDay.fixtures) && redisLockedDay.fixtures.length > 0) {
+    DAILY_SERVER_CACHE.set(today, redisLockedDay);
+    res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+    return res.status(200).json({
+      source: 'upstash-redis-locked',
+      locked: true,
+      lockedAt: redisLockedDay.lockedAt,
+      date: today,
+      ...redisLockedDay.meta,
+      fixtures: redisLockedDay.fixtures
     });
   }
 
@@ -414,7 +493,6 @@ export default async function handler(req, res) {
         const season = f.league?.season;
         const homeId = f.teams?.home?.id;
         const awayId = f.teams?.away?.id;
-        const fixtureId = f.fixture?.id;
 
         const [homeStanding, awayStanding, hl5Res, al5Res, h2hRes, injRes] = await Promise.all([
           getStanding(leagueId, season, homeId),
@@ -428,9 +506,7 @@ export default async function handler(req, res) {
           homeId && awayId
             ? fetchApiSportsQueued(`${API_BASE}/fixtures/headtohead?h2h=${homeId}-${awayId}&last=5`, apiKey, enqueue)
             : Promise.resolve({ response: [] }),
-          fixtureId
-            ? fetchApiSportsQueued(`${API_BASE}/injuries?fixture=${fixtureId}`, apiKey, enqueue)
-            : Promise.resolve({ response: [] })
+          Promise.resolve({ response: [] })
         ]);
 
         const insight = buildAnalysisFromData({
@@ -454,23 +530,35 @@ export default async function handler(req, res) {
     );
 
     const completeCount = analyzed.filter((x) => x.insight?.dataComplete).length;
-    console.info('[api/matches]', {
-      date: today,
+    const meta = {
       total: rawFixtures.length,
       filteredTotal: allowedFixtures.length,
       deepAnalyzed: analyzed.length,
       completeCount,
       incompleteCount: analyzed.length - completeCount
+    };
+
+    console.info('[api/matches]', {
+      date: today,
+      ...meta
     });
+
+    if (completeCount > 0) {
+      const lockPayload = {
+        fixtures: analyzed,
+        meta,
+        lockedAt: new Date().toISOString()
+      };
+      DAILY_SERVER_CACHE.set(today, lockPayload);
+      await redisSetDailyLock(today, lockPayload);
+      res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+    }
 
     return res.status(200).json({
       source: 'api-sports',
+      locked: completeCount > 0,
       date: today,
-      total: rawFixtures.length,
-      filteredTotal: allowedFixtures.length,
-      deepAnalyzed: analyzed.length,
-      completeCount,
-      incompleteCount: analyzed.length - completeCount,
+      ...meta,
       fixtures: analyzed
     });
   } catch (err) {
